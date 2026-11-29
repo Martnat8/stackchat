@@ -1,0 +1,271 @@
+local _, addon = ...
+
+local INPUT_GAP, INPUT_LABEL_WIDTH = 6, 96
+local FADE_IN_SECONDS, FADE_OUT_SECONDS = 0.3, 2
+local TITLE_GAP, CHAT_BACKGROUND_ALPHA = 5, 0.20
+
+function addon.CreateMinimizedChat(stack, global, padding)
+    local host = CreateFrame("Frame", nil, UIParent)
+    local toast = CreateFrame("Frame", nil, host)
+    toast:SetAllPoints()
+    local background = host:CreateTexture(nil, "BACKGROUND")
+    background:SetColorTexture(0, 0, 0, 1)
+    background:SetAlpha(0)
+    local text = toast:CreateFontString(nil, "ARTWORK", "ChatFontNormal")
+    text:SetPoint("TOPLEFT", toast, "TOPLEFT", padding, -padding)
+    text:SetPoint("BOTTOMRIGHT", toast, "BOTTOMRIGHT", -padding, padding)
+    text:SetJustifyH("LEFT")
+    text:SetJustifyV("TOP")
+    text:SetNonSpaceWrap(true)
+    addon.EnableChatLinks(toast)
+    toast:Hide()
+
+    -- Measure wrapped text separately so the animated display height never limits the measurement.
+    local metrics = host:CreateFontString(nil, "ARTWORK", "ChatFontNormal")
+    metrics:SetNonSpaceWrap(true)
+    metrics:Hide()
+    local lineHeight
+
+    local inputHost = CreateFrame("Frame", nil, UIParent)
+    local shared = { input = addon.CreateSharedChatInput(inputHost) }
+    local label = inputHost:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    label:SetWidth(INPUT_LABEL_WIDTH - INPUT_GAP)
+    label:SetHeight(26)
+    label:SetJustifyH("LEFT")
+    label:SetPoint("TOPLEFT", inputHost, "TOPLEFT", INPUT_GAP, -INPUT_GAP)
+    label:Hide()
+    if shared.input then
+        shared.input:SetPoint("TOPLEFT", inputHost, "TOPLEFT", INPUT_LABEL_WIDTH, -INPUT_GAP)
+        shared.input:SetPoint("TOPRIGHT", inputHost, "TOPRIGHT", -INPUT_GAP, -INPUT_GAP)
+        shared.input:HookScript("OnShow", function() label:Show(); stack:Invalidate() end)
+        shared.input:HookScript("OnHide", function() label:Hide(); stack:Invalidate() end)
+    end
+    shared.selectInput = function(channel) label:SetText(channel.title) end
+
+    local header = CreateFrame("Frame", nil, host)
+    header:Hide()
+    local dropdown = CreateFrame("DropdownButton", nil, header)
+    local icon = dropdown:CreateTexture(nil, "OVERLAY")
+    icon:SetAllPoints()
+    icon:SetTexture("Interface\\ChatFrame\\ChatFrameExpandArrow")
+    icon:SetRotation(-math.pi / 2)
+    local title = header:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    title:SetText("Shared")
+
+    local chats = {}
+    function shared.updateHeader(closeMenu)
+        if closeMenu and dropdown:IsMenuOpen() then dropdown:CloseMenu() end
+        for _, chat in ipairs(chats) do
+            if chat.isMinimized() then header:Show(); return end
+        end
+        header:Hide()
+    end
+    function shared.addChat(chat)
+        chats[#chats + 1] = chat
+        shared.updateHeader()
+    end
+    dropdown:SetupMenu(function(_, description)
+        local hasMinimized = false
+        for _, chat in ipairs(chats) do
+            if chat.isMinimized() then
+                description:CreateButton(chat.title, chat.restore)
+                hasMinimized = true
+            end
+        end
+        if not hasMinimized then return end
+
+        description:CreateDivider()
+        description:CreateTitle("Notifications")
+        for _, chat in ipairs(chats) do
+            if chat.isMinimized() then
+                local label = chat.title
+                if chat.getHiddenMessageMode() ~= "notification" then
+                    label = "|cff808080" .. label .. "|r"
+                end
+                description:CreateButton(label, chat.toggleNotification)
+            end
+        end
+    end)
+    -- The intrinsic dropdown owns left-click; a second toggle on release closes it immediately.
+    dropdown:RegisterForClicks("RightButtonUp")
+    dropdown:SetScript("OnClick", function(self, button)
+        if button == "RightButton" then
+            MenuUtil.CreateContextMenu(self, function(_, description)
+                description:CreateButton(stack:IsAdjusting() and "Lock" or "Unlock", function() stack:ToggleAdjust() end)
+            end)
+        end
+    end)
+    header:SetScript("OnHide", function() dropdown:CloseMenu() end)
+    function shared.placeButton()
+        local right = global.buttonCorner:sub(-5) == "RIGHT"
+        dropdown:ClearAllPoints()
+        local edge = right and "RIGHT" or "LEFT"
+        dropdown:SetPoint(edge, header, edge)
+        title:ClearAllPoints()
+        title:SetPoint(right and "RIGHT" or "LEFT", dropdown, right and "LEFT" or "RIGHT", right and -TITLE_GAP or TITLE_GAP, 0)
+
+        local below = global.buttonCorner:sub(1, 5) == "BELOW"
+        background:ClearAllPoints()
+        background:SetPoint("TOPLEFT", below and host or header, "TOPLEFT")
+        background:SetPoint("BOTTOMRIGHT", below and header or host, "BOTTOMRIGHT")
+    end
+    shared.placeButton()
+
+    local titleR, titleG, titleB = title:GetTextColor()
+    local queue, first, last = {}, 1, 0
+    local current, shownAt, fadeInAt, fadeStart
+    local lastArrival, recentGap, olderGap, arrivalInterval
+    local function setOpacity(alpha)
+        toast:SetAlpha(alpha)
+        background:SetAlpha(alpha * CHAT_BACKGROUND_ALPHA)
+    end
+    local function showNext(now)
+        local previous = current
+        current = queue[first]
+        if not current then
+            first, last = 1, 0
+            setOpacity(0)
+            toast:Hide()
+            title:SetTextColor(titleR, titleG, titleB)
+        else
+            queue[first], first = nil, first + 1
+            shownAt = now
+            if not previous then
+                fadeInAt = now
+                setOpacity(0)
+            elseif fadeStart then
+                -- A new alert during fade-out brightens from its current opacity.
+                fadeInAt = now - toast:GetAlpha() * FADE_IN_SECONDS
+            end
+            shared.refresh()
+            toast:Show()
+            title:SetTextColor(1, 1, 0.65)
+        end
+        fadeStart = nil
+        stack:Invalidate()
+    end
+
+    local font, _, flags = ChatFontNormal:GetFont()
+    function shared.refresh()
+        text:SetFont(font, global.fontSize, flags)
+        metrics:SetFont(font, global.fontSize, flags)
+        lineHeight = math.ceil(metrics:GetLineHeight())
+        local iconSize = lineHeight + padding
+        dropdown:SetSize(iconSize, iconSize)
+        if current then
+            local message, r, g, b = current.format()
+            metrics:SetText(message)
+            text:SetText(message)
+            text:SetTextColor(r, g, b)
+        else
+            text:SetText("")
+        end
+        stack:Invalidate()
+    end
+
+    local function recordArrival(now)
+        if lastArrival then
+            local gap = now - lastArrival
+            if gap >= global.windowSeconds then
+                -- A quiet period starts a fresh estimate instead of skewing the next burst.
+                recentGap, olderGap, arrivalInterval = nil, nil, nil
+            else
+                -- Average the last three gaps: smooth short bursts without holding on to an old rate.
+                if olderGap then
+                    arrivalInterval = (gap + recentGap + olderGap) / 3
+                elseif recentGap then
+                    arrivalInterval = (gap + recentGap) / 2
+                else
+                    arrivalInterval = gap
+                end
+                olderGap, recentGap = recentGap, gap
+            end
+        end
+        lastArrival = now
+    end
+
+    function shared.enqueue(owner, format)
+        local now = GetTime()
+        recordArrival(now)
+        last = last + 1
+        queue[last] = { owner = owner, format = format }
+        if not current or fadeStart then showNext(now) end
+    end
+
+    function shared.remove(owner)
+        local write = first
+        for i = first, last do
+            local item = queue[i]
+            queue[i] = nil
+            if item.owner ~= owner then
+                queue[write], write = item, write + 1
+            end
+        end
+        last = write - 1
+        if current and current.owner == owner then showNext(GetTime()) end
+    end
+
+    toast:SetScript("OnUpdate", function()
+        if not current then return end
+        local now = GetTime()
+        local opacity = math.min(1, (now - fadeInAt) / FADE_IN_SECONDS)
+        if not fadeStart then
+            local timeout = global.windowSeconds
+            local deadline = shownAt + math.min(timeout, arrivalInterval or timeout)
+            if now < deadline or first <= last then
+                setOpacity(opacity)
+            end
+            if now < deadline then return end
+            if first <= last then
+                -- Advance at most one message per frame, even for simultaneous arrivals.
+                showNext(now)
+                return
+            end
+            fadeStart = deadline
+        end
+
+        local fade = (now - fadeStart) / FADE_OUT_SECONDS
+        if fade >= 1 then
+            showNext(now)
+        else
+            setOpacity(opacity * (1 - fade))
+        end
+    end)
+
+    local function addSharedRow(key, frame, group, getMinimum, getWanted)
+        stack:AddRow({
+            key = key,
+            group = group,
+            measure = function(width)
+                local minimum = getMinimum()
+                local wanted = minimum > 0 and getWanted and getWanted(width, minimum) or minimum
+                return 0, 0, minimum, wanted, minimum == 0
+            end,
+            minimumHeight = getMinimum,
+            place = function(container, width, y, height)
+                frame:ClearAllPoints()
+                frame:SetPoint("TOPLEFT", container, "TOPLEFT", 0, -y)
+                frame:SetSize(width, math.max(1, height))
+            end,
+        })
+    end
+    addSharedRow("minimizedTools", host, function()
+        -- The Shared header is group 0. Match the usual window-to-button order.
+        return global.buttonCorner:sub(1, 5) == "BELOW" and -1 or 0.5
+    end, function()
+        return current and lineHeight + 2 * padding or 0
+    end, function(width, minimum)
+        metrics:SetWidth(math.max(1, width - 2 * padding))
+        local height = metrics:GetStringHeight()
+        if issecretvalue and issecretvalue(height) then height = lineHeight * 3 end
+        return math.min(stack:GetMaxHeight(), math.max(minimum, math.ceil(height) + 2 * padding))
+    end)
+    addSharedRow("minimizedInput", inputHost, function() return 1 end, function()
+        return shared.input and shared.input:IsShown() and shared.input:GetHeight() + INPUT_GAP + 2 or 0
+    end)
+    addSharedRow("minimizedHeader", header, function() return 0 end, function()
+        return header:IsShown() and math.max(dropdown:GetHeight(), title:GetStringHeight() + 4) or 0
+    end)
+    shared.refresh()
+    return shared
+end

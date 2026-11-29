@@ -1,0 +1,12 @@
+## Interface: 16001
+## Title: BetterChat
+## Notes: Separate windows for nearby and guild chat.
+## Version: 0.1.0
+## SavedVariables: BetterChatDB
+
+Settings.lua
+ChatInput.lua
+ChatStack.lua
+MinimizedChat.lua
+StockChat.lua
+LocalChat.lua

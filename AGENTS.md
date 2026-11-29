@@ -1,0 +1,11 @@
+- Use `rg` for searches; do not invoke `ripgrep` or `grep`.
+
+- [WoW: Forever client-generated API reference](https://github.com/Atraeau/WoW-Addons/tree/main/docs)
+- [WoW: Forever `C_ChatInfo` functions](https://github.com/Atraeau/WoW-Addons/blob/main/docs/api/Guild-Social-Chat/C_ChatInfo.md#functions)
+- [WoW: Forever `C_ChatInfo.SendChatMessage`](https://github.com/Atraeau/WoW-Addons/blob/main/docs/api/Guild-Social-Chat/C_ChatInfo.md#c_chatinfosendchatmessage)
+- [WoW: Forever chat and channel events](https://github.com/Atraeau/WoW-Addons/blob/main/docs/api/Guild-Social-Chat/C_ChatInfo.md#events)
+- [WoW: Forever UI widgets and frames API](https://github.com/Atraeau/WoW-Addons/tree/main/docs/api/UI-Widgets-Frames)
+- [WoW: Forever `C_Secrets` API](https://github.com/Atraeau/WoW-Addons/blob/main/docs/api/System-Config/C_Secrets.md)
+- [Warcraft Wiki: Widget API (frames, edit boxes, and scrolling message frames)](https://warcraft.wiki.gg/wiki/Widget_API)
+- [Warcraft Wiki: Chat frame message filters](https://warcraft.wiki.gg/wiki/API_ChatFrame_AddMessageEventFilter)
+- [Warcraft Wiki: Chat types and colors](https://warcraft.wiki.gg/wiki/ChatTypeInfo)

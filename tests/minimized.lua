@@ -1,0 +1,1043 @@
+-- Run from the repository root with: lua tests/minimized.lua
+local frames, sent, menu, menuOwner = {}, {}, nil, nil
+local function menuDescription(items, choices)
+    return {
+        CreateRadio = function(_, label, selected, select, value)
+            choices[value] = select
+            items[#items + 1] = { label = label, selected = function() return selected(value) end }
+        end,
+        CreateTitle = function(_, label) items[#items + 1] = { label = label, kind = 'title' } end,
+        CreateDivider = function() items[#items + 1] = { label = '---', kind = 'divider' } end,
+        CreateButton = function(_, label, action)
+            local children = {}
+            items[#items + 1] = { label = label, action = action }
+            return menuDescription(children, choices)
+        end,
+    }
+end
+local function menuLabels(items, first, last, plain)
+    local labels = {}
+    for i = first or 1, last or #items do
+        local label = items[i].label
+        if plain then label = label:gsub('^|cff808080(.*)|r$', '%1') end
+        labels[#labels + 1] = label
+    end
+    return table.concat(labels, ', ')
+end
+local function menuAction(label, first, last)
+    for i = first or 1, last or #menu do
+        if menu[i].label == label then return assert(menu[i].action) end
+    end
+    error('menu action not found: ' .. label)
+end
+local function notificationsIndex()
+    for i, item in ipairs(menu) do
+        if item.kind == 'title' and item.label == 'Notifications' then return i end
+    end
+    error('Notifications section not found')
+end
+local x, y = 0, 0
+local now = 100
+function GetTime() return now end
+local function advanceToast(toast, delta, incoming)
+    now = now + delta
+    if incoming then incoming() end
+    toast:fire('OnUpdate', delta)
+end
+local function widget(kind, name, parent)
+    local f = { kind = kind, name = name, parent = parent, scripts = {}, events = {},
+        points = {}, messages = {}, parts = {}, shown = true, alpha = 1, w = 0, h = 0, text = '' }
+    local function fire(self, event, ...)
+        -- The intrinsic dropdown handles mouse-down independently of the addon scripts.
+        if kind == 'DropdownButton' and self:IsEnabled() and event == 'OnMouseDown' and (...) == 'LeftButton' then
+            self:SetMenuOpen(not self:IsMenuOpen())
+        end
+        if self.scripts[event] then self.scripts[event](self, ...) end
+    end
+    f.fire = fire
+    function f:SetScript(event, fn) self.scripts[event] = fn end
+    function f:RegisterForClicks(...)
+        self.clickButtons = {}
+        for _, button in ipairs({...}) do self.clickButtons[button] = true end
+    end
+    function f:HookScript(event, fn)
+        local old = self.scripts[event]
+        self.scripts[event] = function(...) if old then old(...) end; fn(...) end
+    end
+    function f:RegisterEvent(event) self.events[event] = true end
+    function f:UnregisterEvent(event) self.events[event] = nil end
+    function f:SetShown(on)
+        if on == self.shown then return end
+        self.shown = on
+        self:fire(on and 'OnShow' or 'OnHide')
+    end
+    function f:Show() self:SetShown(true) end
+    function f:Hide() self:SetShown(false) end
+    function f:IsShown() return self.shown end
+    function f:SetEnabled(on) self.enabled = on end
+    function f:IsEnabled() return rawget(self, 'enabled') ~= false end
+    function f:SetChecked(on) self.checked = on end
+    function f:GetChecked() return rawget(self, 'checked') end
+    function f:SetAlpha(a) self.alpha = a end
+    function f:GetAlpha() return self.alpha end
+    function f:SetParent(p) self.parent = p end
+    function f:GetParent() return rawget(self, 'parent') end
+    function f:SetAllPoints(p) self.allPoints = p end
+    function f:SetPoint(point, ...) self.points[point] = {...} end
+    function f:ClearAllPoints() self.points, self.allPoints = {}, nil end
+    function f:SetSize(w, h)
+        local changed = w ~= self.w or h ~= self.h
+        self.w, self.h = w, h
+        if changed then self:fire('OnSizeChanged', w, h) end
+    end
+    function f:SetWidth(w) self.w = w end
+    function f:SetHeight(h) self.h = h end
+    function f:GetWidth() return self.w end
+    function f:GetHeight() return self.h end
+    function f:GetStringWidth() return #self.text * 7 end
+    function f:GetStringHeight()
+        return 16 * (self.w > 0 and math.max(1, math.ceil(self:GetStringWidth() / self.w)) or 1)
+    end
+    function f:IsVisible() return self.shown and (type(self.parent) ~= 'table' or self.parent:IsVisible()) end
+    function f:GetLineHeight() return 16 end
+    function f:GetTop()
+        local p = self.points.TOPLEFT
+        if p and type(p[1]) == 'table' and p[3] then return p[1]:GetTop() + p[4] end
+        return 900
+    end
+    function f:GetLeft()
+        local p = self.points.TOPLEFT
+        if p and type(p[1]) == 'table' and p[3] then return p[1]:GetLeft() + p[3] end
+        return 0
+    end
+    function f:GetFrameLevel() return 1 end
+    function f:GetFrameStrata() return rawget(self, 'strata') or 'MEDIUM' end
+    function f:SetFrameStrata(strata) self.strata = strata end
+    function f:GetEffectiveScale() return 1 end
+    function f:SetTexture(texture) self.texture = texture end
+    function f:SetColorTexture(...) self.fill = {...} end
+    function f:SetText(t) self.text = t end
+    function f:GetText() return self.text end
+    function f:GetTextColor() return unpack(rawget(self, 'color') or { 1, .8, .4 }) end
+    function f:SetTextColor(...) self.color = { ... } end
+    function f:AddMessage(t, ...) table.insert(self.messages, t); self.messageColor = { ... } end
+    function f:SetCursorPosition(n) self.cursor = n end
+    function f:GetCursorPosition() return math.min(rawget(self, 'cursor') or #self.text, #self.text) end
+    function f:SetFocus() self.focused = true; self:fire('OnEditFocusGained') end
+    function f:ClearFocus() self.focused = false; self:fire('OnEditFocusLost') end
+    function f:HasFocus() return rawget(self, 'focused') == true end
+    function f:SetMaxBytes(n) self.maxBytes = n end
+    function f:SetVisibleTextByteLimit(n) self.visibleBytes = n end
+    function f:Insert(text)
+        local cursor = self:GetCursorPosition()
+        self.text = (self.text:sub(1, cursor) .. text .. self.text:sub(cursor + 1)):sub(1, self.maxBytes)
+        self.cursor = cursor + #text
+    end
+    function f:SetHyperlinksEnabled(on) self.hyperlinks = on end
+    function f:EnableMouseWheel(on) self.mouseWheel = on end
+    function f:SetPropagateMouseClicks(on) self.propagatesClicks = on end
+    function f:SetMovable(on) self.movable = on end
+    function f:SetResizable(on) self.resizable = on end
+    function f:StartSizing(side) assert(self.resizable); self.sizing = side end
+    function f:StartMoving() assert(self.movable); self.moving = true end
+    function f:StopMovingOrSizing() self.sizing, self.moving = false, false end
+    function f:SetupMenu(fn)
+        self.menuGenerator, self.choices, self.menuOpen = fn, {}, false
+        self:SignalUpdate()
+    end
+    function f:SignalUpdate()
+        local items = {}
+        self.menuGenerator(self, menuDescription(items, self.choices))
+        for _, item in ipairs(items) do
+            if item.selected and item.selected() then self:SetText(item.label); break end
+        end
+    end
+    function f:IsMenuOpen() return self.menuOpen end
+    function f:SetMenuOpen(open)
+        self.menuOpen = open
+        if open then
+            menu, menuOwner = {}, self
+            self.menuGenerator(self, menuDescription(menu, self.choices))
+        else
+            menu, menuOwner = nil, nil
+        end
+    end
+    function f:CloseMenu() if self.menuOpen then self:SetMenuOpen(false) end end
+    local function part(k, owner)
+        local result = widget(k, nil, owner)
+        table.insert(owner.parts, result)
+        return result
+    end
+    function f:CreateFontString() return part('FontString', self) end
+    function f:CreateTexture() return part('Texture', self) end
+    return setmetatable(f, { __index = function() return function() end end })
+end
+function CreateFrame(k, n, p)
+    local f = widget(k, n, p)
+    table.insert(frames, f)
+    return f
+end
+UIParent = widget('Root'); UIParent:SetSize(1200, 900)
+ChatFontNormal = { GetFont = function() return 'mock', 14 end }
+ChatTypeInfo = {}
+C_ChatInfo = {
+    SendChatMessage = function(...) table.insert(sent, {...}) end,
+    GetGeneralChannelID = function() return 1 end,
+    GetGeneralChannelLocalID = function() return 7 end,
+    GetChannelShortcutForChannelID = function() return 'Trade' end,
+}
+function GetChannelName(name) assert(name == 'Trade'); return 4 end
+function IsLoggedIn() return false end
+local inParty, inGuild = true, true
+LE_PARTY_CATEGORY_HOME = 1
+function IsInGroup(category) assert(category == LE_PARTY_CATEGORY_HOME); return inParty end
+function IsInGuild() return inGuild end
+function IsMouseButtonDown() return true end
+function GetCursorPosition() return x, y end
+Settings = { RegisterCanvasLayoutCategory = function(p) return p end, RegisterCanvasLayoutSubcategory = function() end,
+    RegisterAddOnCategory = function() end }
+MenuUtil = { CreateContextMenu = function(_, fn)
+    menu = {}
+    fn(nil, menuDescription(menu, {}))
+end }
+local function initialize(db)
+    frames, menu, menuOwner, BetterChatDB = {}, nil, nil, db
+    local addon = {}
+    for file in io.lines('BetterChat/BetterChat.toc') do
+        if file:match('%.lua$') then assert(loadfile('BetterChat/'..file))('BetterChat', addon) end
+    end
+    frames[1]:fire('OnEvent', 'ADDON_LOADED', 'BetterChat')
+end
+local db = { generalChat = { shown = true }, tradeChat = { shown = true, minimized = true },
+    systemChat = { shown = true }, localChat = { minimized = false },
+    guildSettings = { hiddenMessageMode = 'glow' }, tradeSettings = { previousNonNotificationMode = 'glow' } }
+initialize(db)
+assert(db.generalChat.state == 'minimized' and db.tradeChat.state == 'minimized' and db.systemChat.state == 'minimized')
+assert(db.localChat.state == 'docked' and db.tradeChat.minimized == nil)
+assert(db.guildSettings.hiddenMessageMode == 'none' and db.tradeSettings.previousNonNotificationMode == 'none',
+    'legacy Glow choices must not turn into pop-up notifications')
+local localChat, guild, system, general, trade, input, driver, binding, dropdown, header, sharedTitle, tradeMode, generalMode
+local generalModeDropdown
+for _, f in ipairs(frames) do
+    if f.events.CHAT_MSG_SAY then localChat = f end
+    if f.events.CHAT_MSG_GUILD then guild = f end
+    if f.events.CHAT_MSG_SYSTEM then system = f end
+    if f.events.CHAT_MSG_CHANNEL then if not general then general = f else trade = f end end
+    if not input and f.kind == 'EditBox' then input = f end
+    if f.kind == 'DropdownButton' and f.parent.parts[1] then
+        local title = f.parent.parts[1]
+        if title.text == 'Shared' then dropdown, header, sharedTitle = f, f.parent, title end
+        if title.text == 'Trade' and f.choices.none then tradeMode = f.choices end
+        if title.text == 'General' and f.choices.none then generalModeDropdown, generalMode = f, f.choices end
+    end
+    if f.scripts.OnUpdate and f.parent == UIParent then driver = f end
+    if f.name == 'BetterChatOpenChatButton' then binding = f end
+end
+local function chatButton(chat)
+    for _, f in ipairs(frames) do
+        if f.kind == 'Button' and f.points.TOPLEFT and f.points.TOPLEFT[1] == chat.parent then return f end
+    end
+end
+local function findPart(frame, match)
+    for _, part in ipairs(frame.parts) do
+        if type(part.texture) == 'string' and part.texture:find(match, 1, true) then return part end
+    end
+end
+local function child(parent, kind)
+    for _, f in ipairs(frames) do if f.parent == parent and f.kind == kind then return f end end
+end
+local function pressLeft(button)
+    if menuOwner and menuOwner ~= button then menuOwner:CloseMenu() end
+    button:fire('OnMouseDown', 'LeftButton')
+end
+local function releaseLeft(button)
+    button:fire('OnMouseUp', 'LeftButton')
+    local registered = rawget(button, 'clickButtons')
+    if not registered or registered.LeftButtonUp then button:fire('OnClick', 'LeftButton') end
+end
+local function click(button)
+    pressLeft(button); releaseLeft(button)
+end
+local function contextAction(owner, label, expected)
+    owner:fire(owner.kind == 'Frame' and 'OnMouseUp' or 'OnClick', 'RightButton')
+    if expected then assert(menuLabels(menu) == expected) end
+    local action = menuAction(label)
+    menu = nil
+    action()
+end
+local function tick(t) driver:fire('OnUpdate', t or .2) end
+local function placementOf(chat) return chat:GetParent().allPoints end
+local function offset(chat) return placementOf(chat).points.TOPLEFT[4] end
+local lb, gb, tb = chatButton(localChat), chatButton(general), chatButton(trade)
+local localInput = child(localChat.parent, 'EditBox')
+local function headerOffset() return header.points.TOPLEFT[4] end
+local function listChats(expected)
+    pressLeft(dropdown)
+    assert(dropdown:IsMenuOpen(), 'the intrinsic dropdown should open on mouse-down')
+    releaseLeft(dropdown)
+    assert(dropdown:IsMenuOpen(), 'releasing the mouse button must not close the dropdown')
+    local notifications = notificationsIndex()
+    assert(menu[notifications - 1].kind == 'divider')
+    assert(menuLabels(menu, 1, notifications - 2) == expected)
+    assert(menuLabels(menu, notifications + 1, #menu, true) == expected)
+    click(UIParent)
+    assert(not dropdown:IsMenuOpen(), 'clicking outside should dismiss the dropdown')
+end
+local function pickChat(title, notification, dimmed)
+    assert(dropdown:IsVisible())
+    click(dropdown)
+    local heading = notificationsIndex()
+    local label = dimmed and ('|cff808080' .. title .. '|r') or title
+    local action = notification and menuAction(label, heading + 1) or menuAction(label, 1, heading - 2)
+    dropdown:CloseMenu()
+    action()
+    assert(not dropdown:IsMenuOpen(), 'selecting a menu entry should dismiss the dropdown')
+    tick()
+end
+assert(dropdown:IsVisible() and sharedTitle:IsVisible() and headerOffset() > offset(localChat))
+assert(not general.shown and not trade.shown and not system.shown)
+for _, chat in ipairs({system, general, trade}) do
+    assert(not chatButton(chat):IsVisible() and not child(chatButton(chat), 'Frame'):IsVisible() and placementOf(chat).h == 0)
+end
+listChats('System Messages, Loot, General, Trade')
+pickChat('General', true)
+assert(db.generalSettings.hiddenMessageMode == 'none' and db.generalChat.state == 'minimized')
+assert(db.tradeSettings.hiddenMessageMode == 'notification' and not gb:IsVisible())
+generalModeDropdown:GetParent():fire('OnShow')
+assert(generalModeDropdown:GetText() == 'None' and not generalMode.glow, 'Settings must reflect a change from Shared')
+pickChat('General', true, true)
+assert(db.generalSettings.hiddenMessageMode == 'notification' and db.generalChat.state == 'minimized')
+contextAction(dropdown, 'Unlock', 'Unlock')
+assert(guild.shown and not general.shown)
+click(lb); tick(); assert(db.localChat.state == 'minimized' and not localChat.shown and not lb:IsVisible() and placementOf(localChat).h == 0)
+listChats('Local, System Messages, Loot, General, Trade')
+pickChat('Local')
+assert(db.localChat.state == 'docked' and localChat.shown and lb:IsVisible())
+-- A reorder drag releases without toggling minimized state.
+x, y = 0, 800; lb:fire('OnMouseDown', 'LeftButton'); y = 200
+lb:fire('OnMouseUp', 'LeftButton'); lb:fire('OnClick', 'LeftButton'); assert(db.localChat.state == 'docked')
+contextAction(lb, 'Lock', 'Lock, ---, Minimize, Undock')
+
+local toast, position
+for _, f in ipairs(frames) do
+    if f.scripts.OnUpdate and f ~= driver then toast = f end
+    if f.kind == 'DropdownButton' and f.choices.BELOWLEFT then position = f.choices end
+end
+local toastText = toast.parts[1]
+local function channel(chat, text, id) chat:fire('OnEvent', 'CHAT_MSG_CHANNEL', text, 'Sender', nil,nil,nil,nil,id,7) end
+local function containerBackground(host)
+    local fill = assert(host.parts[1])
+    assert(fill.kind == 'Texture' and table.concat(fill.fill, ',') == '0,0,0,1')
+    return fill
+end
+for _, button in ipairs({lb, gb, tb, dropdown}) do
+    assert(#button.parts == 1 and button.parts[1].texture, 'chat buttons should only render an icon')
+    assert(button:GetWidth() == 23 and button:GetHeight() == 23, 'button size should not add icon padding')
+end
+assert(child(lb, 'Frame').parts[1]:GetText() == 'Local')
+assert(not rawget(localChat.parts[1], 'fill'), 'the chat window must not have its own background')
+local localBg = containerBackground(localChat.parent)
+assert(localBg.alpha == .2 and localBg.points.TOPLEFT[1] == localChat and localBg.points.BOTTOMRIGHT[3] == 0
+    and localBg.points.BOTTOMRIGHT[4] == -26, 'open history and its lower title row must share a backdrop')
+channel(general, 'G1', 1); channel(general, 'G2', 1); channel(trade, 'T1', 2); tick()
+local sharedBg = containerBackground(toast.parent)
+assert(header.parent == toast.parent and #toast.parts == 1, 'Shared notifications and header use one backdrop')
+local function highlighted() local _, _, b = sharedTitle:GetTextColor(); return b == .65 end
+assert(toast.shown and toastText.text == 'Sender: G1' and sharedBg.alpha == 0 and highlighted())
+assert(toast.parent.h == 30, 'a short toast should take one line plus padding')
+local function toastOffset() return toast.parent.points.TOPLEFT[4] end
+assert(toastOffset() > headerOffset(), 'Below left: toast above Shared')
+for _, corner in ipairs({'ABOVELEFT', 'ABOVERIGHT', 'BELOWRIGHT', 'BELOWLEFT'}) do
+    position[corner](corner); tick()
+    if corner:sub(1, 5) == 'BELOW' then
+        assert(toastOffset() > headerOffset(), corner)
+    else
+        assert(toastOffset() < headerOffset() and toastOffset() > offset(localChat), corner)
+    end
+    local right = corner:sub(-5) == 'RIGHT'
+    assert(dropdown.points[right and 'RIGHT' or 'LEFT'][1] == header)
+    assert(sharedTitle.points[right and 'RIGHT' or 'LEFT'][1] == dropdown)
+    local below = corner:sub(1, 5) == 'BELOW'
+    assert(sharedBg.points.TOPLEFT[1] == (below and toast.parent or header))
+    assert(sharedBg.points.BOTTOMRIGHT[1] == (below and header or toast.parent))
+    assert(toastText.text == 'Sender: G1', 'repositioning must not interrupt the active toast')
+end
+advanceToast(toast, .25); assert(toastText.text == 'Sender: G2' and math.abs(toast.alpha - 5/6) < .00001)
+assert(sharedBg.alpha == toast.alpha * .2, 'the header backdrop must fade in alongside the notification')
+advanceToast(toast, .25); assert(toastText.text == 'Sender: T1' and toast.alpha == 1 and sharedBg.alpha == .2 and highlighted())
+advanceToast(toast, 1); assert(toast.alpha == .5 and sharedBg.alpha == .1 and highlighted())
+advanceToast(toast, 1); tick(); assert(not toast.shown and sharedBg.alpha == 0 and not highlighted())
+assert(dropdown:IsVisible() and sharedTitle:IsVisible(), 'fade-out must not hide the Shared controls')
+channel(trade, ('word '):rep(20), 2); channel(trade, 'short', 2); tick()
+local wideHeight = toast.parent.h
+assert(wideHeight > 30, 'wrapped text should expand the toast')
+local width = db.stack.width
+-- Drive the same reflow used by settings and container resizing at a narrower width.
+db.stack.width = 220; position.BELOWLEFT('BELOWLEFT'); tick()
+assert(toast.parent.h > wideHeight, 'narrower toasts should grow to fit more lines')
+db.stack.width = width; position.BELOWLEFT('BELOWLEFT'); tick()
+assert(toast.parent.h == wideHeight, 'wider toasts should shrink to fit fewer lines')
+advanceToast(toast, 12); tick(); assert(toast.parent.h == 30, 'next short toast should shrink the window')
+advanceToast(toast, 12); tick(); assert(not toast.shown)
+
+binding:fire('OnClick', 'LeftButton'); assert(localInput.shown and not input.shown)
+localInput:SetText('draft'); localInput:SetCursorPosition(2)
+localInput:fire('OnTabPressed') -- Guild
+local guildInput = child(guild.parent, 'EditBox'); assert(guildInput.shown)
+guildInput:fire('OnTabPressed') -- Party
+local partyInput
+for _, f in ipairs(frames) do if f.kind == 'EditBox' and f.shown then partyInput = f end end
+assert(partyInput ~= input); partyInput:fire('OnTabPressed') -- General
+assert(input.shown and input:GetText() == 'draft' and input:GetCursorPosition() == 2)
+input:fire('OnTabPressed') -- Trade, same edit box
+assert(input.shown and input:GetText() == 'draft' and input:GetCursorPosition() == 2)
+input:fire('OnEnterPressed'); assert(sent[1][2] == 'CHANNEL' and sent[1][4] == 4)
+binding:fire('OnClick', 'LeftButton'); assert(input.shown)
+input:SetText('/g'); input:fire('OnEnterPressed'); assert(guildInput.shown and not input.shown)
+guildInput:fire('OnEscapePressed')
+
+local chatHost = general:GetParent()
+local originalRow, tradeRow = placementOf(general), placementOf(trade)
+local generalHistory = child(general, 'ScrollingMessageFrame')
+assert(#generalHistory.messages == 2)
+channel(general, 'active', 1); channel(general, 'queued', 1); channel(trade, 'unrelated', 2)
+pickChat('General')
+assert(db.generalChat.state == 'docked' and general.shown and placementOf(general) == originalRow and gb:IsVisible())
+assert(toastText.text == 'Sender: unrelated' and highlighted())
+listChats('System Messages, Loot, Trade')
+tradeMode.none('none')
+channel(trade, 'unread', 2); assert(not toast.shown and sharedBg.alpha == 0 and not highlighted())
+pickChat('Trade', true, true)
+assert(db.tradeSettings.hiddenMessageMode == 'notification' and sharedBg.alpha == 0)
+channel(trade, 'shown after enabling', 2); channel(trade, 'queued after enabling', 2)
+assert(toast:IsVisible() and toastText.text == 'Sender: shown after enabling')
+pickChat('Trade', true)
+assert(db.tradeSettings.hiddenMessageMode == 'none' and not toast.shown and sharedBg.alpha == 0)
+tradeMode.window('window')
+pickChat('Trade', true, true)
+assert(db.tradeSettings.hiddenMessageMode == 'notification')
+pickChat('Trade', true)
+assert(db.tradeSettings.hiddenMessageMode == 'window' and db.tradeChat.state == 'minimized')
+channel(trade, 'minimized alert', 2); tick()
+assert(db.tradeChat.state == 'minimized' and not trade.shown and not tb:IsVisible() and toast.shown)
+pickChat('Trade')
+assert(db.tradeChat.state == 'docked' and trade.shown and placementOf(trade) == tradeRow and not toast.shown)
+
+contextAction(gb, 'Undock', 'Unlock, ---, Minimize, Undock'); tick()
+local floating = placementOf(general)
+local grip, titleHandle = child(general, 'Button'), child(gb, 'Frame')
+local generalInput = child(chatHost, 'EditBox')
+local floatingToast
+for _, frame in ipairs(frames) do
+    if frame.parent == chatHost and frame.kind == 'Frame' and frame ~= general then floatingToast = frame end
+end
+assert(db.generalChat.state == 'floating' and general.shown and gb:IsVisible() and titleHandle:IsVisible())
+assert(general.allPoints == chatHost and gb.parent == chatHost and gb.points.TOPLEFT[1] == chatHost and grip:IsVisible())
+assert(chatHost:GetFrameStrata() == 'DIALOG' and general:GetParent() == chatHost)
+assert(findPart(gb, 'ChatFrameExpandArrow') and floating.points.TOPLEFT[3] >= 384 and originalRow.h == 0)
+local generalBg = containerBackground(chatHost)
+assert(generalBg.alpha == .2 and generalBg.points.BOTTOMRIGHT[1] == general)
+assert(generalInput and floatingToast and child(general, 'ScrollingMessageFrame') == generalHistory)
+listChats('System Messages, Loot')
+
+-- Move and resize while keeping docked geometry untouched.
+grip:fire('OnMouseDown', 'LeftButton'); assert(floating.sizing == 'BOTTOMRIGHT')
+floating:SetSize(260, 180)
+grip:fire('OnMouseUp', 'LeftButton'); assert(not floating.sizing)
+titleHandle:fire('OnMouseDown', 'LeftButton'); assert(floating.moving)
+floating:ClearAllPoints(); floating:SetPoint('TOPLEFT', UIParent, 'TOPLEFT', 590, -86)
+titleHandle:fire('OnMouseUp', 'LeftButton'); assert(not floating.moving)
+assert(db.generalChat.floating.x == 590 and db.generalChat.floating.y == -86)
+assert(db.generalChat.floating.width == 260 and db.generalChat.floating.height == 180)
+
+-- Locking one pop-out must stop its drag without changing the stack or another pop-out.
+contextAction(tb, 'Undock', 'Unlock, ---, Minimize, Undock'); tick()
+local tradeFloating, tradeGrip = placementOf(trade), child(trade, 'Button')
+assert(tradeFloating ~= floating and tradeGrip:IsVisible())
+local localGrip = child(localChat, 'Button')
+titleHandle:fire('OnMouseDown', 'LeftButton'); assert(floating.moving)
+contextAction(gb, 'Lock', 'Lock, ---, Minimize, Dock')
+assert(not floating.moving and not floating.movable and not floating.resizable and not grip:IsVisible())
+assert(tradeFloating.movable and tradeFloating.resizable and tradeGrip:IsVisible() and not localGrip:IsVisible())
+assert(db.generalChat.floating.adjusting == false and db.tradeChat.floating.adjusting == true)
+for _, handle in ipairs({general, titleHandle, grip}) do handle:fire('OnMouseDown', 'LeftButton') end
+assert(not floating.moving and not floating.sizing)
+contextAction(dropdown, 'Unlock', 'Unlock')
+assert(localGrip:IsVisible() and not grip:IsVisible() and tradeGrip:IsVisible())
+contextAction(dropdown, 'Lock', 'Lock')
+contextAction(tb, 'Dock', 'Lock, ---, Minimize, Dock'); tick()
+assert(not localGrip:IsVisible() and not grip:IsVisible())
+-- A left click hides history, not the floating state or its controls.
+click(gb); tick()
+assert(db.generalChat.state == 'floating' and not generalHistory:IsVisible() and not grip:IsVisible())
+assert(floating.shown and gb:IsVisible() and titleHandle:IsVisible() and generalBg.alpha == 0)
+listChats('System Messages, Loot')
+local localOffset = offset(localChat)
+channel(general, 'floating toast', 1); tick()
+assert(floatingToast:IsVisible() and floatingToast.parts[1].text == 'Sender: floating toast' and not toast.shown)
+assert(generalBg.alpha == 0 and generalBg.points.BOTTOMRIGHT[1] == floatingToast and generalBg.points.BOTTOMRIGHT[4] == -26)
+gb:fire('OnUpdate', .15); assert(generalBg.alpha == .1 and floatingToast.alpha == .5)
+assert(floatingToast.w == 260 and floatingToast.h == 30 and floatingToast.points.BOTTOMLEFT[1] == chatHost)
+channel(general, ('wrapped '):rep(15), 1)
+assert(floatingToast.h > 30 and floatingToast.h <= 180 and offset(localChat) == localOffset and originalRow.h == 0)
+assert(generalBg.alpha == .1 and floatingToast.alpha == .5, 'another message must not reset the fade')
+position.ABOVERIGHT('ABOVERIGHT'); tick()
+assert(floatingToast.points.TOPLEFT[1] == chatHost and not floatingToast.points.BOTTOMLEFT)
+assert(generalBg.points.TOPLEFT[1] == floatingToast and generalBg.points.TOPLEFT[4] == 26
+    and generalBg.points.BOTTOMRIGHT[4] == 0)
+position.BELOWLEFT('BELOWLEFT'); tick()
+gb:fire('OnUpdate', 11); assert(generalBg.alpha == .1 and floatingToast.alpha == .5)
+gb:fire('OnUpdate', 1)
+assert(not floatingToast.shown and not general.shown and gb:IsVisible() and titleHandle:IsVisible() and generalBg.alpha == 0)
+
+contextAction(gb, 'Unlock', 'Unlock, ---, Minimize, Dock')
+assert(not general.shown and floating.movable and floating.resizable and not localGrip:IsVisible(),
+    'Unlock only affects that floating chat and does not force its history open')
+generalMode.none('none')
+channel(general, 'quiet floating message', 1)
+assert(gb:IsVisible() and generalBg.alpha == 0 and sharedBg.alpha == 0 and not floatingToast.shown)
+click(gb); assert(generalHistory:IsVisible() and generalBg.alpha == .2)
+click(gb); assert(not general.shown and gb:IsVisible())
+contextAction(gb, 'Lock', 'Lock, ---, Minimize, Dock')
+assert(not floating.movable and not floating.resizable and not localGrip:IsVisible())
+generalMode.window('window')
+channel(general, 'floating preview', 1)
+assert(generalHistory:IsVisible() and db.generalChat.state == 'floating' and generalBg.alpha == 0)
+assert(generalBg.points.BOTTOMRIGHT[1] == general)
+gb:fire('OnUpdate', .15); assert(generalBg.alpha == .1 and general.alpha == .5)
+gb:fire('OnUpdate', 11.85); assert(not general.shown and gb:IsVisible() and generalBg.alpha == 0)
+click(gb); assert(generalHistory:IsVisible())
+
+-- Minimize from floating: hide all chrome, keep geometry, redirect and retain the draft.
+partyInput:Show(); partyInput:SetFocus(); partyInput:SetText('floating draft'); partyInput:SetCursorPosition(3)
+partyInput:fire('OnTabPressed')
+assert(generalInput:IsVisible() and generalInput:GetText() == 'floating draft')
+chatHost:HookScript('OnHide', function()
+    assert(not gb:IsVisible() and not titleHandle:IsVisible() and not generalHistory:IsVisible())
+end)
+contextAction(gb, 'Minimize', 'Unlock, ---, Minimize, Dock'); tick()
+assert(db.generalChat.state == 'minimized' and db.generalChat.previousState == 'floating')
+assert(not gb:IsVisible() and not titleHandle:IsVisible() and not generalHistory:IsVisible())
+assert(input:IsVisible() and input:GetText() == 'floating draft' and input:GetCursorPosition() == 3)
+listChats('System Messages, Loot, General')
+channel(general, 'minimized again', 1)
+assert(toast.shown and toastText.text == 'Sender: minimized again' and not floating.shown)
+pickChat('General')
+assert(db.generalChat.state == 'floating' and placementOf(general) == floating and generalHistory:IsVisible() and not toast.shown)
+assert(floating:GetWidth() == 260 and floating:GetHeight() == 180 and floating:GetLeft() == 590 and floating:GetTop() == 814)
+assert(not grip:IsVisible() and not floating.movable and not floating.resizable, 'restoring from Shared must keep the lock')
+assert(generalInput:IsVisible() and generalInput:GetText() == 'floating draft' and not input:IsVisible())
+generalInput:fire('OnEscapePressed')
+
+contextAction(general, 'Dock', 'Unlock, ---, Minimize, Dock'); tick()
+assert(general:GetParent() == chatHost and gb:GetParent() == chatHost and generalInput:GetParent() == chatHost,
+    'docking must keep the window, button, and composer under their live host')
+assert(generalHistory:IsVisible() and gb:IsVisible() and titleHandle:IsVisible(), 'the locked chat must render in the stack')
+assert(db.generalChat.state == 'docked' and placementOf(general) == originalRow and not floating.shown)
+assert(chatHost:GetFrameStrata() == 'MEDIUM' and originalRow.h >= 90)
+assert(general.allPoints == chatHost and gb.points.TOPLEFT[1] == chatHost and titleHandle.points.LEFT[1] == gb)
+assert(generalHistory:IsVisible() and gb:IsVisible() and not grip:IsVisible() and findPart(gb, 'WhisperIcon'))
+generalMode.notification('notification')
+click(gb); tick()
+channel(general, 'docked toast', 1); tick()
+assert(not general.shown and floatingToast:IsVisible() and floatingToast.parent == chatHost and placementOf(general) == originalRow)
+assert(floatingToast.parts[1].text == 'Sender: docked toast' and floatingToast.h == 30 and not toast.shown)
+assert(generalBg.points.BOTTOMRIGHT[1] == floatingToast and generalBg.points.BOTTOMRIGHT[4] == -26)
+gb:fire('OnUpdate', 12); tick(); assert(not floatingToast.shown)
+contextAction(gb, 'Undock'); tick()
+assert(not generalHistory:IsVisible() and gb:IsVisible() and titleHandle:IsVisible() and not floating.movable)
+contextAction(gb, 'Dock', 'Unlock, ---, Minimize, Dock'); tick()
+assert(placementOf(general) == originalRow and originalRow.h == 1 and not generalHistory:IsVisible())
+assert(not floating.shown and gb:IsVisible() and titleHandle:IsVisible())
+click(gb); assert(generalHistory:IsVisible())
+contextAction(gb, 'Minimize', 'Unlock, ---, Minimize, Undock'); tick()
+assert(db.generalChat.previousState == 'docked')
+pickChat('General')
+assert(db.generalChat.state == 'docked' and placementOf(general) == originalRow and generalHistory:IsVisible())
+pickChat('System Messages')
+assert(dropdown:IsVisible(), 'Shared stays visible while Loot is still minimized')
+pickChat('Loot')
+assert(not dropdown:IsVisible() and not dropdown:IsMenuOpen())
+
+-- Both placement and the previous state survive reloads.
+contextAction(gb, 'Undock'); tick()
+assert(placementOf(general) == floating and floating:GetWidth() == 260 and floating:GetHeight() == 180)
+assert(floating:GetLeft() == 590 and floating:GetTop() == 814 and not grip:IsVisible() and not floating.movable)
+contextAction(gb, 'Minimize'); tick()
+initialize(db)
+general = nil
+assert(db.generalChat.state == 'minimized' and db.generalChat.previousState == 'floating' and db.tradeChat.state == 'docked')
+for _, f in ipairs(frames) do
+    if f.kind == 'DropdownButton' and f.parent.parts[1] and f.parent.parts[1].text == 'Shared' then dropdown = f end
+    if f.events.CHAT_MSG_CHANNEL and not general then general = f end
+    if f.scripts.OnUpdate and f.parent == UIParent then driver = f end
+end
+pickChat('General', true)
+assert(db.generalSettings.hiddenMessageMode == 'window' and db.generalChat.state == 'minimized',
+    'restore the last non-Notification setting after reload')
+pickChat('General', true, true)
+pickChat('General')
+assert(db.generalChat.state == 'floating' and general:IsVisible())
+floating = placementOf(general)
+assert(floating:GetWidth() == 260 and floating:GetHeight() == 180)
+assert(floating:GetLeft() == 590 and floating:GetTop() == 814)
+assert(not floating.movable and not floating.resizable and not child(general, 'Button'):IsVisible())
+gb = chatButton(general)
+click(gb)
+initialize(db)
+for _, f in ipairs(frames) do
+    if f.events.CHAT_MSG_CHANNEL then general = f; break end
+end
+assert(db.generalChat.state == 'floating' and not general:IsVisible() and chatButton(general):IsVisible())
+floating = placementOf(general)
+assert(floating:GetWidth() == 260 and floating:GetLeft() == 590)
+-- Previously saved bounds with no lock preference start locked; an explicit unlock persists too.
+db.generalChat.floating.adjusting = nil
+initialize(db)
+for _, f in ipairs(frames) do
+    if f.events.CHAT_MSG_CHANNEL then general = f; break end
+end
+floating = placementOf(general)
+assert(not floating.movable and not floating.resizable)
+contextAction(chatButton(general), 'Unlock', 'Unlock, ---, Minimize, Dock')
+initialize(db)
+for _, f in ipairs(frames) do
+    if f.events.CHAT_MSG_CHANNEL then general = f; break end
+end
+floating = placementOf(general)
+assert(floating.movable and floating.resizable and db.generalChat.floating.adjusting == true)
+assert(floating:GetWidth() == 260 and floating:GetLeft() == 590)
+-- Use a fresh queue and an intentionally conflicting per-chat override to exercise real enqueue events.
+initialize({ global = { windowSeconds = 10 }, generalSettings = { overrideWindowSeconds = true, windowSeconds = 2 } })
+local timingToast, timingChat
+for _, f in ipairs(frames) do
+    if f.scripts.OnUpdate and f.parent ~= UIParent then timingToast = f end
+    if f.events.CHAT_MSG_CHANNEL and not timingChat then timingChat = f end
+end
+local function frame(delta, incoming)
+    advanceToast(timingToast, delta, incoming and function() channel(timingChat, incoming, 1) end)
+end
+local function displaying(message, alpha)
+    local expected = 'Sender: ' .. message
+    assert(timingToast:IsShown() and timingToast.parts[1]:GetText() == expected, 'expected toast: ' .. expected)
+    assert(math.abs(timingToast:GetAlpha() - (alpha or 1)) < .00001, 'unexpected opacity for ' .. expected)
+end
+
+frame(0, 'slow 1'); frame(9.5); displaying('slow 1')
+frame(1); displaying('slow 1', .75)
+frame(1.5); assert(not timingToast:IsShown())
+frame(3, 'slow 2'); frame(10); displaying('slow 2')
+frame(1); displaying('slow 2', .5)
+frame(.25, 'during fade'); displaying('during fade', .5)
+frame(.25); displaying('during fade')
+frame(.25, 'fast 1'); displaying('fast 1')
+frame(.25); displaying('fast 1')
+frame(.25, 'fast 2'); displaying('fast 2')
+frame(.5, 'fast 3'); displaying('fast 3')
+frame(.75); displaying('fast 3', .875)
+frame(1.75); assert(not timingToast:IsShown())
+
+-- A stream already arriving below the timeout must still pick up a much faster rate within a few messages.
+frame(12, 'quiet 1'); frame(5, 'quiet 2'); displaying('quiet 2')
+frame(5, 'quiet 3'); displaying('quiet 3')
+frame(.5, 'busy 1'); displaying('quiet 3')
+frame(.5, 'busy 2'); displaying('quiet 3')
+frame(.5, 'busy 3'); displaying('busy 1')
+frame(.25); displaying('busy 1')
+frame(.25, 'busy 4'); displaying('busy 2')
+frame(.5); displaying('busy 3')
+frame(.5); displaying('busy 4')
+frame(.75); displaying('busy 4', .875)
+frame(1.75); assert(not timingToast:IsShown())
+frame(15, 'back to quiet'); frame(9.5); displaying('back to quiet')
+
+-- Membership is independent of the saved layout and chat input destination.
+do
+    inParty, inGuild = false, false
+    local membershipDB = {}
+    initialize(membershipDB)
+    local party, partyInput, guildChat, guildInput, localComposer, composerBinding
+    local sharedToast, sharedComposer
+    for _, f in ipairs(frames) do
+        if f.events.CHAT_MSG_PARTY then party = f end
+        if f.events.CHAT_MSG_GUILD then guildChat = f end
+        if f.events.CHAT_MSG_SAY then localComposer = child(f.parent, 'EditBox') end
+        if f.name == 'BetterChatOpenChatButton' then composerBinding = f end
+        if f.kind == 'DropdownButton' and f.parent.parts[1] and f.parent.parts[1].text == 'Shared' then dropdown = f end
+        if f.scripts.OnUpdate and f.parent == UIParent then driver = f end
+        if f.scripts.OnUpdate and f.parent ~= UIParent then sharedToast = f end
+        if not sharedComposer and f.kind == 'EditBox' then sharedComposer = f end
+    end
+    partyInput, guildInput = child(party.parent, 'EditBox'), child(guildChat.parent, 'EditBox')
+    local partyButton, guildButton = chatButton(party), chatButton(guildChat)
+    local function emit(event, ...)
+        for _, f in ipairs(frames) do
+            if f.events[event] then f:fire('OnEvent', event, ...) end
+        end
+    end
+    assert(not partyButton:IsVisible() and not guildButton:IsVisible(), 'solo, unguilded startup must hide both chats')
+    assert(placementOf(party).h == 0 and placementOf(guildChat).h == 0, 'unavailable chats must leave no gap')
+    composerBinding:fire('OnClick', 'LeftButton')
+    localComposer:fire('OnTabPressed')
+    assert(sharedComposer:IsVisible() and not partyInput:IsShown() and not guildInput:IsShown())
+    sharedComposer:fire('OnEscapePressed')
+
+    inParty = true; emit('GROUP_ROSTER_UPDATE')
+    assert(party:IsVisible() and partyButton:IsVisible() and placementOf(party).h > 0)
+    assert(not guildButton:IsVisible())
+    composerBinding:fire('OnClick', 'RightButton')
+    localComposer:SetText('/p'); localComposer:fire('OnTabPressed')
+    assert(partyInput:IsVisible())
+    inParty = false; emit('GROUP_ROSTER_UPDATE')
+    assert(not partyButton:IsVisible() and placementOf(party).h == 0 and not partyInput:IsShown())
+    composerBinding:fire('OnClick', 'LeftButton')
+    assert(localComposer:IsVisible(), 'Enter must not reopen an unavailable chat')
+    localComposer:SetText('/p'); localComposer:fire('OnTabPressed')
+    assert(localComposer:IsVisible() and not partyInput:IsShown(), 'slash shortcuts must not open unavailable chats')
+    localComposer:fire('OnEscapePressed')
+
+    inParty = true; emit('GROUP_JOINED')
+    assert(party:IsVisible())
+    click(partyButton)
+    inParty = false; emit('GROUP_LEFT')
+    assert(not partyButton:IsVisible() and placementOf(party).h == 0)
+    inParty = true; emit('GROUP_JOINED')
+    assert(partyButton:IsVisible() and not party:IsVisible() and membershipDB.partyChat.shown == false)
+    inParty = false; emit('GROUP_LEFT')
+
+    inGuild = true; emit('PLAYER_GUILD_UPDATE', 'player')
+    assert(guildChat:IsVisible() and guildButton:IsVisible() and placementOf(guildChat).h > 0)
+    assert(not partyButton:IsVisible())
+    contextAction(guildButton, 'Undock'); contextAction(guildButton, 'Lock'); tick()
+    local guildFloat = placementOf(guildChat)
+    local guildX, guildY = guildFloat:GetLeft(), guildFloat:GetTop()
+    local guildW, guildH = guildFloat:GetWidth(), guildFloat:GetHeight()
+    inGuild = false; emit('PLAYER_GUILD_UPDATE', 'player')
+    assert(not guildChat:IsVisible() and not guildButton:IsVisible() and not guildFloat:IsShown())
+    assert(membershipDB.guildChat.state == 'floating' and not membershipDB.guildChat.floating.adjusting)
+    inGuild = true; emit('PLAYER_GUILD_UPDATE', 'player')
+    assert(guildChat:IsVisible() and guildButton:IsVisible() and placementOf(guildChat) == guildFloat)
+    assert(guildFloat:GetLeft() == guildX and guildFloat:GetTop() == guildY and guildFloat:GetWidth() == guildW and guildFloat:GetHeight() == guildH and not guildFloat.movable)
+
+    contextAction(guildButton, 'Minimize'); tick()
+    listChats('Guild, System Messages, Loot, General, Trade')
+    emit('CHAT_MSG_GUILD', 'guild message', 'Member')
+    assert(sharedToast:IsVisible())
+    click(dropdown)
+    inGuild = false; emit('PLAYER_GUILD_UPDATE', 'player')
+    assert(not dropdown:IsMenuOpen() and not sharedToast:IsVisible() and membershipDB.guildChat.state == 'minimized')
+    emit('CHAT_MSG_GUILD', 'no longer a member', 'Member')
+    assert(not sharedToast:IsVisible())
+    listChats('System Messages, Loot, General, Trade')
+    inGuild = true; emit('PLAYER_ENTERING_WORLD')
+    listChats('Guild, System Messages, Loot, General, Trade')
+    assert(not guildButton:IsVisible() and membershipDB.guildChat.state == 'minimized')
+end
+
+do
+    local lootDB, registered = {}, {}
+    local registerSubcategory = Settings.RegisterCanvasLayoutSubcategory
+    Settings.RegisterCanvasLayoutSubcategory = function(_, _, title) registered[title] = true end
+    initialize(lootDB)
+    Settings.RegisterCanvasLayoutSubcategory = registerSubcategory
+    for _, title in ipairs({'Local', 'Guild', 'Party', 'System Messages', 'Loot', 'General', 'Trade'}) do
+        assert(registered[title], 'missing settings category: ' .. title)
+    end
+    assert(lootDB.lootChat.state == 'minimized')
+    assert(lootDB.lootSettings.hiddenMessageMode == 'notification')
+
+    local lootChat, systemChat, sharedToast
+    for _, f in ipairs(frames) do
+        if f.events.CHAT_MSG_LOOT then lootChat = f end
+        if f.events.CHAT_MSG_SYSTEM then systemChat = f end
+        if f.kind == 'DropdownButton' and f.parent.parts[1] and f.parent.parts[1].text == 'Shared' then dropdown = f end
+        if f.scripts.OnUpdate and f.parent == UIParent then driver = f end
+        if f.scripts.OnUpdate and f.parent ~= UIParent then sharedToast = f end
+    end
+    local history, systemHistory = child(lootChat, 'ScrollingMessageFrame'), child(systemChat, 'ScrollingMessageFrame')
+    assert(not child(lootChat.parent, 'EditBox'), 'Loot must be receive-only')
+    local function emit(event, text)
+        for _, f in ipairs(frames) do
+            if f.events[event] then f:fire('OnEvent', event, text, 'Other Player') end
+        end
+    end
+    ChatTypeInfo.LOOT = {r = 0, g = 1, b = 0}
+    ChatTypeInfo.MONEY = {r = 1, g = .8, b = 0}
+    ChatTypeInfo.CURRENCY = {r = .5, g = .4, b = 1}
+    local function checkMessage(event, text, color)
+        local count = #history.messages
+        emit(event, text)
+        assert(#history.messages == count + 1 and history.messages[count + 1] == text)
+        local r, g, b = unpack(history.messageColor)
+        assert(r == color.r and g == color.g and b == color.b)
+    end
+    local item = 'Other Player receives loot: |cffffffff|Hitem:117|h[Tough Jerky]|h|r.'
+    checkMessage('CHAT_MSG_LOOT', item, ChatTypeInfo.LOOT)
+    assert(sharedToast:IsVisible() and sharedToast.parts[1]:GetText() == item)
+    pickChat('Loot')
+    assert(lootChat:IsVisible() and lootDB.lootChat.state == 'docked')
+    assert(history.messages[1] == item and not sharedToast:IsVisible())
+    checkMessage('CHAT_MSG_MONEY', 'You loot 2 Silver', ChatTypeInfo.MONEY)
+    checkMessage('CHAT_MSG_CURRENCY', 'You receive currency: 10 Valor.', ChatTypeInfo.CURRENCY)
+    assert(#systemHistory.messages == 0, 'loot should not be duplicated in System Messages')
+    emit('CHAT_MSG_SYSTEM', 'A separate system message')
+    assert(#history.messages == 3 and #systemHistory.messages == 1)
+end
+
+do
+    local timeoutDB = { global = { windowSeconds = 29 }, settings = { hiddenMessageMode = 'window' },
+        guildSettings = { overrideWindowSeconds = true, windowSeconds = 6 } }
+    initialize(timeoutDB)
+    local function durationDropdown(panelTitle, label)
+        for _, f in ipairs(frames) do
+            if f.kind == 'DropdownButton' and f.parent.parts[1] and f.parent.parts[1]:GetText() == panelTitle
+                and f.points.TOPLEFT and f.points.TOPLEFT[1]:GetText() == label then return f end
+        end
+    end
+    local globalTimeout = assert(durationDropdown('BetterChat', 'Default visibility timeout'))
+    local localTimeout = assert(durationDropdown('Local', 'Visibility timeout'))
+    local guildTimeout = assert(durationDropdown('Guild', 'Visibility timeout'))
+    assert(timeoutDB.global.windowSeconds == 30 and globalTimeout:GetText() == '30s')
+    assert(timeoutDB.guildSettings.windowSeconds == 5 and guildTimeout:GetText() == '5s' and guildTimeout:IsEnabled())
+    assert(localTimeout:GetText() == '30s' and not localTimeout:IsEnabled())
+    click(localTimeout); assert(not localTimeout:IsMenuOpen())
+
+    local function selectTimeout(control, value, label)
+        click(control)
+        assert(menuLabels(menu) == '2s, 5s, 10s, 30s, 1m, 2m')
+        control.choices[value](value)
+        control:CloseMenu()
+        control:SignalUpdate()
+        assert(control:GetText() == label)
+    end
+    selectTimeout(globalTimeout, 60, '1m'); assert(timeoutDB.global.windowSeconds == 60)
+    selectTimeout(globalTimeout, 120, '2m'); assert(timeoutDB.global.windowSeconds == 120)
+    local panel = localTimeout:GetParent()
+    panel:fire('OnShow')
+    assert(localTimeout:GetText() == '2m' and not localTimeout:IsEnabled())
+    local override
+    for _, part in ipairs(panel.parts) do
+        if part:GetText() == 'Override default visibility timeout' then override = part.points.LEFT[1] end
+    end
+    local function setOverride(on)
+        override:SetChecked(on); override:fire('OnClick')
+        assert(localTimeout:IsEnabled() == on and timeoutDB.settings.overrideWindowSeconds == on)
+    end
+    setOverride(true); assert(timeoutDB.settings.windowSeconds == 120 and localTimeout:GetText() == '2m')
+    selectTimeout(localTimeout, 5, '5s')
+    setOverride(false); assert(localTimeout:GetText() == '2m' and timeoutDB.settings.windowSeconds == 5)
+    setOverride(true); assert(localTimeout:GetText() == '5s')
+
+    local localWindow, lootWindow, sharedToast
+    for _, f in ipairs(frames) do
+        if f.events.CHAT_MSG_SAY then localWindow = f end
+        if f.events.CHAT_MSG_LOOT then lootWindow = f end
+        if f.scripts.OnUpdate and f.parent ~= UIParent then sharedToast = f end
+    end
+    local button = chatButton(localWindow)
+    click(button)
+    localWindow:fire('OnEvent', 'CHAT_MSG_SAY', 'Testing a chat override', 'Sender')
+    button:fire('OnUpdate', 4.75); assert(localWindow:IsVisible() and localWindow:GetAlpha() == 1)
+    button:fire('OnUpdate', 1.25); assert(localWindow:GetAlpha() == .5)
+    button:fire('OnUpdate', 1); assert(not localWindow:IsVisible())
+
+    lootWindow:fire('OnEvent', 'CHAT_MSG_LOOT', 'Testing the global timeout')
+    advanceToast(sharedToast, 119.75); assert(sharedToast:IsVisible() and sharedToast:GetAlpha() == 1)
+    advanceToast(sharedToast, 1.25); assert(sharedToast:GetAlpha() == .5)
+    advanceToast(sharedToast, 1); assert(not sharedToast:IsVisible())
+    initialize(timeoutDB)
+    assert(durationDropdown('BetterChat', 'Default visibility timeout'):GetText() == '2m')
+    assert(durationDropdown('Local', 'Visibility timeout'):GetText() == '5s')
+end
+
+-- Native bag and chat item links share one insertion route.
+do
+    local itemPayload = 'item:117'
+    local itemLink = '|cffffffff|H' .. itemPayload .. '|h[Tough Jerky]|h|r'
+    local shift, splits, stockCalls = true, 0, 0
+    local stockInput = widget('EditBox', nil, UIParent)
+    stockInput:SetMaxBytes(1280)
+    local function stockInsert(text, source)
+        stockCalls = stockCalls + 1
+        if stockInput:HasFocus() then stockInput:Insert(text); return true end
+        return false, source
+    end
+    ChatFrameUtil = { InsertLink = stockInsert }
+    ChatEdit_InsertLink = stockInsert
+    local function bagClick()
+        if shift and ChatFrameUtil.InsertLink(itemLink) then return end
+        splits = splits + 1
+    end
+    local tooltip
+    function SetItemRef(link, text, button, frame)
+        if not (shift and ChatFrameUtil.InsertLink(text)) then tooltip = {link, text, button, frame} end
+    end
+    initialize({})
+    local localWindow, sharedComposer, sharedToast, openChat
+    for _, f in ipairs(frames) do
+        if f.events.CHAT_MSG_SAY then localWindow = f end
+        if f.kind == 'EditBox' and not sharedComposer then sharedComposer = f end
+        if f.name == 'BetterChatOpenChatButton' then openChat = f end
+        if f.scripts.OnUpdate and f.hyperlinks == true then sharedToast = f end
+    end
+    local composer = child(localWindow.parent, 'EditBox')
+    local history = child(localWindow, 'ScrollingMessageFrame')
+    local toast
+    for _, f in ipairs(frames) do
+        if f.parent == localWindow.parent and f.hyperlinks == true then toast = f end
+    end
+    local function clickLink(frame, button)
+        assert(frame:IsVisible() and frame.hyperlinks == true)
+        frame:fire('OnHyperlinkClick', itemPayload, itemLink, button or 'LeftButton')
+    end
+    local function incoming()
+        localWindow:fire('OnEvent', 'CHAT_MSG_SAY', 'Selling ' .. itemLink, 'Other Player')
+    end
+
+    bagClick(); assert(splits == 1 and stockCalls == 1 and composer:GetText() == '')
+    local handled, source = ChatFrameUtil.InsertLink(itemLink, 'native')
+    assert(handled == false and source == 'native', 'unused links must return Blizzard’s original result')
+    stockInput:SetFocus(); bagClick(); stockInput:ClearFocus()
+    assert(splits == 1 and stockCalls == 3 and stockInput:GetText() == itemLink)
+
+    openChat:fire('OnClick', 'LeftButton')
+    assert(composer:HasFocus() and composer.visibleBytes == 255)
+    local prefix = ('a'):rep(230)
+    composer:SetText(prefix .. ' end'); composer:SetCursorPosition(#prefix)
+    bagClick()
+    local draft = prefix .. itemLink .. ' end'
+    assert(composer:GetText() == draft and #draft > 255 and splits == 1 and stockCalls == 3,
+        'bag shift-click should insert the whole link at the cursor and consume the click')
+    composer:fire('OnEnterPressed')
+    assert(sent[#sent][1] == draft and sent[#sent][2] == 'SAY' and not composer:HasFocus())
+
+    incoming()
+    assert(history.messages[1] == 'Other Player says: Selling ' .. itemLink)
+    assert(history.mouseWheel == true and history.propagatesClicks == true)
+    local scroll = 0
+    function history:ScrollUp() scroll = scroll + 1 end
+    history:fire('OnMouseWheel', 1); assert(scroll == 1)
+    shift = false
+    clickLink(history, 'RightButton'); assert(not tooltip)
+    clickLink(history)
+    assert(tooltip[1] == itemPayload and tooltip[2] == itemLink and tooltip[3] == 'LeftButton' and tooltip[4] == history)
+
+    openChat:fire('OnClick', 'LeftButton')
+    shift = true
+    clickLink(history); assert(composer:GetText() == itemLink and tooltip[4] == history and stockCalls == 3)
+    composer:fire('OnEscapePressed')
+    shift = false
+    click(chatButton(localWindow)); incoming()
+    assert(not history:IsVisible() and toast.parts[1]:GetText():find(itemLink, 1, true))
+    clickLink(toast); assert(tooltip[4] == toast)
+
+    openChat:fire('OnClick', 'LeftButton')
+    contextAction(chatButton(localWindow), 'Minimize')
+    assert(sharedComposer:HasFocus() and not composer:IsVisible())
+    shift = true
+    bagClick(); assert(sharedComposer:GetText() == itemLink and splits == 1)
+    assert(ChatEdit_InsertLink(itemLink) == true and sharedComposer:GetText() == itemLink .. itemLink)
+    sharedComposer:fire('OnEscapePressed')
+    shift = false
+    incoming()
+    assert(sharedToast.parts[1]:GetText():find(itemLink, 1, true))
+    clickLink(sharedToast); assert(tooltip[4] == sharedToast)
+
+    ChatFrameUtil, ChatEdit_InsertLink, SetItemRef = nil, nil, nil
+end
+do
+    function hooksecurefunc(target, method, after)
+        if type(target) == 'string' then target, method, after = _G, target, method end
+        local original = target[method]
+        target[method] = function(...)
+            local result = original(...)
+            after(...)
+            return result
+        end
+    end
+    local function stockWindow(name)
+        return setmetatable(widget('ScrollingMessageFrame', name, UIParent), nil)
+    end
+    ChatFrame1 = stockWindow('ChatFrame1')
+    ChatFrame1:RegisterEvent('CHAT_MSG_SYSTEM')
+    ChatFrame2 = stockWindow('ChatFrame2')
+    ChatFrame2:Hide()
+    GeneralDockManager = widget('Frame', 'GeneralDockManager', UIParent)
+    ChatFrame1Tab = widget('Button', 'ChatFrame1Tab', GeneralDockManager)
+    ChatFrame2Tab = widget('Button', 'ChatFrame2Tab', UIParent)
+    QuickJoinToastButton = widget('Button', 'QuickJoinToastButton', UIParent)
+    ChatFrame1EditBox = widget('EditBox', 'ChatFrame1EditBox', UIParent)
+    ChatFrame1.editBox, DEFAULT_CHAT_FRAME = ChatFrame1EditBox, ChatFrame1
+    CHAT_FRAMES = {'ChatFrame1', 'ChatFrame2'}
+    NUM_CHAT_WINDOWS = 2
+    function FCF_OpenTemporaryWindow()
+        ChatFrame11 = stockWindow('ChatFrame11')
+        ChatFrame11Tab = widget('Button', 'ChatFrame11Tab', UIParent)
+        CHAT_FRAMES[#CHAT_FRAMES + 1] = 'ChatFrame11'
+    end
+
+    local stockDB = {}
+    initialize(stockDB)
+    local function findToggle()
+        for _, f in ipairs(frames) do
+            if not f:GetParent() and f.parts[1] and f.parts[1]:GetText() == 'BetterChat' then
+                for _, part in ipairs(f.parts) do
+                    if part:GetText() == 'Hide stock WoW chat' then return part.points.LEFT[1] end
+                end
+            end
+        end
+        error('stock chat toggle not found')
+    end
+    local toggle = findToggle()
+    local function setHidden(on)
+        toggle:SetChecked(on); toggle:fire('OnClick')
+        assert(stockDB.global.hideStockChat == on)
+    end
+    assert(toggle:GetChecked() and stockDB.global.hideStockChat)
+    assert(ChatFrame1:IsShown() and ChatFrame1.events.CHAT_MSG_SYSTEM, 'stock layout and event subscriptions must be preserved')
+    for _, frame in ipairs({ChatFrame1, ChatFrame1Tab, ChatFrame2Tab, GeneralDockManager, QuickJoinToastButton, ChatFrame1EditBox}) do
+        assert(not frame:IsVisible(), frame.name .. ' should be hidden')
+    end
+
+    local composer, binding
+    for _, f in ipairs(frames) do
+        if f.events.CHAT_MSG_SAY then assert(f:IsVisible()); composer = child(f.parent, 'EditBox') end
+        if f.name == 'BetterChatOpenChatButton' then binding = f end
+    end
+    local nativeCommand
+    ChatFrame1EditBox:SetScript('OnEnterPressed', function(self) nativeCommand = self:GetText() end)
+    function ChatFrame1EditBox:GetScript(event) return self.scripts[event] end
+    binding:fire('OnClick', 'RightButton')
+    assert(composer:IsVisible())
+    composer:SetText('/mockcommand'); composer:fire('OnEnterPressed')
+    assert(nativeCommand == '/mockcommand' and not composer:IsShown())
+
+    ChatFrame2Minimized = widget('Button', 'ChatFrame2Minimized', UIParent)
+    for _, f in ipairs(frames) do
+        if f.events.UPDATE_FLOATING_CHAT_WINDOWS then f:fire('OnEvent', 'UPDATE_FLOATING_CHAT_WINDOWS') end
+    end
+    assert(ChatFrame2Minimized:IsShown() and not ChatFrame2Minimized:IsVisible())
+    FCF_OpenTemporaryWindow()
+    assert(ChatFrame11:IsShown() and not ChatFrame11:IsVisible() and not ChatFrame11Tab:IsVisible())
+    local alternateParent = widget('Frame', nil, UIParent)
+    ChatFrame2Tab:SetParent(alternateParent)
+    assert(not ChatFrame2Tab:IsVisible())
+    ChatFrame1Tab:SetParent(alternateParent)
+    ChatFrame1Tab:SetParent(GeneralDockManager)
+    assert(not ChatFrame1Tab:IsVisible())
+    ChatFrame1EditBox:Hide()
+    setHidden(false)
+    assert(ChatFrame1:IsVisible() and ChatFrame1:GetParent() == UIParent and not ChatFrame2:IsShown())
+    assert(ChatFrame1Tab:IsVisible() and ChatFrame1Tab:GetParent() == GeneralDockManager)
+    assert(ChatFrame2Tab:IsVisible() and ChatFrame2Tab:GetParent() == alternateParent)
+    assert(ChatFrame11:IsVisible() and ChatFrame11Tab:IsVisible() and not ChatFrame1EditBox:IsShown())
+    assert(GeneralDockManager:IsVisible() and QuickJoinToastButton:IsVisible())
+    assert(ChatFrame2Minimized:IsVisible() and ChatFrame2Minimized:GetParent() == UIParent)
+    setHidden(true); assert(not ChatFrame1:IsVisible() and not ChatFrame2Tab:IsVisible())
+    setHidden(false); assert(ChatFrame1:IsVisible() and ChatFrame2Tab:IsVisible())
+
+    initialize(stockDB)
+    assert(not findToggle():GetChecked() and ChatFrame1:IsVisible(), 'opt-out must survive reload')
+end
+
+print('PASS: item links, icon-only buttons, short titles, chat backdrops and fades, stock visibility, timeouts, loot, membership, Shared timing, chat states and composer')

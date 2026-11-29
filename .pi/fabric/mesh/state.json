@@ -1,0 +1,120 @@
+{
+  "format": 1,
+  "revisionFormat": 2,
+  "entries": {
+    "sessions/01a22466-ea8f-7300-9fc3-88ec7aa35e4c": {
+      "key": "sessions/01a22466-ea8f-7300-9fc3-88ec7aa35e4c",
+      "value": {
+        "id": "session:01a22466-ea8f-7300-9fc3-88ec7aa35e4c",
+        "name": "WC-1",
+        "label": "WC-1",
+        "kind": "peer",
+        "status": "idle",
+        "runner": "pi",
+        "transport": "host",
+        "cwd": "/home/sam/Source/wow-chat",
+        "sessionId": "01a22466-ea8f-7300-9fc3-88ec7aa35e4c",
+        "model": "openai/gpt-6.2-sol",
+        "thinking": "xhigh",
+        "startedAt": 1795907452302,
+        "updatedAt": 1795994744830,
+        "pendingMessages": false,
+        "local": false
+      },
+      "version": 16531,
+      "updatedAt": 1795994744830,
+      "updatedBy": {
+        "id": "session:01a22466-ea8f-7300-9fc3-88ec7aa35e4c",
+        "name": "main",
+        "kind": "main",
+        "sessionId": "01a22466-ea8f-7300-9fc3-88ec7aa35e4c"
+      }
+    },
+    "topology/participants/c5dbf5a4d4d3a6aca54843771d18bd281dcdb18c7790af00383c39af40c7677b": {
+      "key": "topology/participants/c5dbf5a4d4d3a6aca54843771d18bd281dcdb18c7790af00383c39af40c7677b",
+      "value": {
+        "format": 1,
+        "id": "session:01a22466-ea8f-7300-9fc3-88ec7aa35e4c",
+        "kind": "root",
+        "rootId": "session:01a22466-ea8f-7300-9fc3-88ec7aa35e4c",
+        "ownerHostId": "session:01a22466-ea8f-7300-9fc3-88ec7aa35e4c",
+        "ownerIdentityId": "session:01a22466-ea8f-7300-9fc3-88ec7aa35e4c",
+        "name": "main",
+        "status": "idle",
+        "runner": "pi",
+        "transport": "host",
+        "capabilities": [
+          "steer",
+          "followUp",
+          "fabric"
+        ],
+        "cwd": "/home/sam/Source/wow-chat",
+        "sessionId": "01a22466-ea8f-7300-9fc3-88ec7aa35e4c",
+        "model": "openai/gpt-6.2-sol",
+        "thinking": "xhigh",
+        "startedAt": 1795907452302,
+        "updatedAt": 1795994744830,
+        "pendingMessages": false,
+        "controlProtocol": "v1",
+        "ownerIncarnation": "cfc6a004-4126-411c-a771-0583b2e0104b",
+        "label": "WC-1"
+      },
+      "version": 16532,
+      "updatedAt": 1795994744830,
+      "updatedBy": {
+        "id": "session:01a22466-ea8f-7300-9fc3-88ec7aa35e4c",
+        "name": "main",
+        "kind": "main",
+        "sessionId": "01a22466-ea8f-7300-9fc3-88ec7aa35e4c"
+      }
+    },
+    "topology/hosts/c5dbf5a4d4d3a6aca54843771d18bd281dcdb18c7790af00383c39af40c7677b": {
+      "key": "topology/hosts/c5dbf5a4d4d3a6aca54843771d18bd281dcdb18c7790af00383c39af40c7677b",
+      "value": {
+        "format": 1,
+        "id": "session:01a22466-ea8f-7300-9fc3-88ec7aa35e4c",
+        "rootId": "session:01a22466-ea8f-7300-9fc3-88ec7aa35e4c",
+        "identity": {
+          "id": "session:01a22466-ea8f-7300-9fc3-88ec7aa35e4c",
+          "name": "main",
+          "kind": "main",
+          "sessionId": "01a22466-ea8f-7300-9fc3-88ec7aa35e4c"
+        },
+        "startedAt": 1795907452302,
+        "updatedAt": 1795994744831,
+        "expiresAt": 1795994759831
+      },
+      "version": 16533,
+      "updatedAt": 1795994744831,
+      "updatedBy": {
+        "id": "session:01a22466-ea8f-7300-9fc3-88ec7aa35e4c",
+        "name": "main",
+        "kind": "main",
+        "sessionId": "01a22466-ea8f-7300-9fc3-88ec7aa35e4c"
+      }
+    },
+    "topology/peer-seq/3": {
+      "key": "topology/peer-seq/3",
+      "value": {
+        "format": 1,
+        "next": 1
+      },
+      "version": 4,
+      "updatedAt": 1795907452339,
+      "updatedBy": {
+        "id": "session:01a22466-ea8f-7300-9fc3-88ec7aa35e4c",
+        "name": "main",
+        "kind": "main",
+        "sessionId": "01a22466-ea8f-7300-9fc3-88ec7aa35e4c"
+      }
+    }
+  },
+  "highWater": 49594,
+  "versions": {
+    "sessions/01a22466-ea8f-7300-9fc3-88ec7aa35e4c": 16531,
+    "topology/participants/c5dbf5a4d4d3a6aca54843771d18bd281dcdb18c7790af00383c39af40c7677b": 16532,
+    "topology/hosts/c5dbf5a4d4d3a6aca54843771d18bd281dcdb18c7790af00383c39af40c7677b": 16533,
+    "topology/peer-seq/3": 4
+  },
+  "tombstoneOrder": []
+}
