@@ -740,7 +740,7 @@ do
     Settings.RegisterCanvasLayoutSubcategory = function(_, _, title) registered[title] = true end
     initialize(lootDB)
     Settings.RegisterCanvasLayoutSubcategory = registerSubcategory
-    for _, title in ipairs({'Local', 'Guild', 'Party', 'System Messages', 'Loot', 'General', 'Trade'}) do
+    for _, title in ipairs({'Local', 'Guild', 'Party', 'System Messages', 'Loot', 'General', 'Trade', 'Whispers'}) do
         assert(registered[title], 'missing settings category: ' .. title)
     end
     assert(lootDB.lootChat.state == 'minimized')
@@ -945,6 +945,207 @@ do
 
     ChatFrameUtil, ChatEdit_InsertLink, SetItemRef = nil, nil, nil
 end
+-- Docked notification previews must not exceed the corresponding expanded history.
+do
+    for _, bounds in ipairs({
+        { stackHeight = 90, corner = 'BELOWLEFT' },
+        { stackHeight = 118, corner = 'ABOVERIGHT' },
+        { stackHeight = 260, corner = 'BELOWRIGHT' },
+        { stackHeight = 260, maxHeight = 460, corner = 'BELOWLEFT' },
+        { height = 144, corner = 'ABOVELEFT' },
+        { corner = 'BELOWLEFT' },
+    }) do
+        local previewDB = {
+            stack = { maxHeight = bounds.maxHeight or 10000 }, global = { buttonCorner = bounds.corner },
+            localChat = { stackHeight = bounds.stackHeight, height = bounds.height },
+            settings = { hiddenMessageMode = 'notification' },
+        }
+        initialize(previewDB)
+        local chat, preview
+        for _, f in ipairs(frames) do
+            if f.events.CHAT_MSG_SAY then chat = f end
+            if f.scripts.OnUpdate and f.parent == UIParent then driver = f end
+        end
+        for _, f in ipairs(frames) do
+            if f.parent == chat.parent and f ~= chat and f.hyperlinks == true then preview = f end
+        end
+        local row, button = placementOf(chat), child(chat.parent, 'Button')
+        local expandedHeight = row:GetHeight()
+        click(button); tick()
+        for i = 1, 40 do
+            chat:fire('OnEvent', 'CHAT_MSG_SAY', 'notification ' .. i, 'Sender')
+            tick(); tick()
+            assert(row:GetHeight() <= expandedHeight and preview:GetHeight() <= expandedHeight,
+                'docked notifications must never grow beyond expanded history height')
+        end
+        assert(preview.parts[1]:GetText():find('notification 40', 1, true), 'the newest notification remains visible')
+        assert(not preview.parts[40] or not preview.parts[40]:IsShown(), 'older notifications must be omitted at the height limit')
+        chat:fire('OnEvent', 'CHAT_MSG_SAY', ('wrapped message '):rep(100), 'Sender')
+        tick(); tick()
+        assert(preview.parts[1]:IsShown() and row:GetHeight() <= expandedHeight)
+        previewDB.stack.width = 220
+        chat:fire('OnEvent', 'CHAT_MSG_SAY', 'after narrowing', 'Sender'); tick(); tick()
+        assert(preview:GetWidth() == 220 and row:GetHeight() <= expandedHeight,
+            'rewrapping notifications must preserve the expanded-height bound')
+        button:fire('OnUpdate', 12); tick()
+        assert(not preview:IsShown() and row:GetHeight() == 1, 'expired notifications release their layout space')
+        click(button); tick()
+        assert(row:GetHeight() == expandedHeight and chat:IsVisible(), 'notification growth must not change the expanded size')
+    end
+end
+
+-- Whispers have their own history and can reply to player or Battle.net contacts.
+do
+    inParty, inGuild = true, true
+    local whisperDB = { systemSettings = { hiddenMessageMode = 'none' } }
+    initialize(whisperDB)
+    local whispers, systemChat, composer, localComposer, guildComposer, partyComposer, sharedComposer, openChat, sharedToast
+    for _, f in ipairs(frames) do
+        if f.events.CHAT_MSG_WHISPER then whispers = f end
+        if f.events.CHAT_MSG_SYSTEM then systemChat = f end
+        if f.events.CHAT_MSG_SAY then localComposer = child(f.parent, 'EditBox') end
+        if f.events.CHAT_MSG_GUILD then guildComposer = child(f.parent, 'EditBox') end
+        if f.events.CHAT_MSG_PARTY then partyComposer = child(f.parent, 'EditBox') end
+        if not sharedComposer and f.kind == 'EditBox' then sharedComposer = f end
+        if f.name == 'BetterChatOpenChatButton' then openChat = f end
+        if f.kind == 'DropdownButton' and f.parent.parts[1] and f.parent.parts[1].text == 'Shared' then dropdown = f end
+        if f.scripts.OnUpdate and f.parent == UIParent then driver = f end
+        if f.scripts.OnUpdate and f.parent ~= UIParent then sharedToast = f end
+    end
+    assert(whispers and whispers:IsVisible() and whisperDB.whisperChat.state == 'docked')
+    assert(whisperDB.whisperSettings.hiddenMessageMode == 'notification')
+    composer = child(whispers.parent, 'EditBox')
+    local history, systemHistory = child(whispers, 'ScrollingMessageFrame'), child(systemChat, 'ScrollingMessageFrame')
+    local function emit(event, text, sender, accountID)
+        for _, f in ipairs(frames) do
+            if f.events[event] then
+                f:fire('OnEvent', event, text, sender, nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,accountID)
+            end
+        end
+    end
+    local errors, bnSent = {}, {}
+    local oldErrors, oldBNSend, oldSecret = UIErrorsFrame, BNSendWhisper, issecretvalue
+    UIErrorsFrame = { AddMessage = function(_, text) errors[#errors + 1] = text end }
+    BNSendWhisper = function(id, text) bnSent[#bnSent + 1] = {id, text} end
+    openChat:fire('OnClick', 'LeftButton')
+    for _, input in ipairs({localComposer, guildComposer, partyComposer, sharedComposer, sharedComposer}) do
+        input:fire('OnTabPressed')
+    end
+    assert(composer:HasFocus(), 'Whispers must participate in Tab navigation')
+    local count = #sent
+    composer:SetText('No recipient yet'); composer:fire('OnEnterPressed')
+    assert(#sent == count and composer:HasFocus() and composer:GetText() == 'No recipient yet')
+    assert(errors[#errors]:find('/w Name message', 1, true))
+
+    ChatTypeInfo.WHISPER = {r = 1, g = .5, b = 1}
+    ChatTypeInfo.WHISPER_INFORM = {r = 1, g = .4, b = 1}
+    ChatTypeInfo.BN_WHISPER = {r = 0, g = 1, b = 1}
+    ChatTypeInfo.BN_WHISPER_INFORM = {r = 0, g = .8, b = 1}
+    emit('CHAT_MSG_WHISPER', 'hello', 'Friend-Realm')
+    assert(history.messages[1] == 'Friend-Realm: hello' and history.messageColor[2] == .5)
+    composer:SetText('hello back'); composer:fire('OnEnterPressed')
+    assert(sent[#sent][1] == 'hello back' and sent[#sent][2] == 'WHISPER' and sent[#sent][4] == 'Friend-Realm')
+    assert(not composer:IsShown())
+    emit('CHAT_MSG_WHISPER_INFORM', 'outgoing', 'Other-Realm')
+    assert(history.messages[2] == 'To Other-Realm: outgoing' and history.messageColor[2] == .4)
+    openChat:fire('OnClick', 'LeftButton'); composer:SetText('follow up'); composer:fire('OnEnterPressed')
+    assert(sent[#sent][4] == 'Other-Realm', 'outgoing whispers must update the conversation target')
+
+    emit('CHAT_MSG_BN_WHISPER', 'BN hello', 'Real Friend', 42)
+    assert(history.messages[3] == 'Real Friend: BN hello' and history.messageColor[1] == 0)
+    openChat:fire('OnClick', 'LeftButton'); composer:SetText('BN reply'); composer:fire('OnEnterPressed')
+    assert(bnSent[1][1] == 42 and bnSent[1][2] == 'BN reply')
+    emit('CHAT_MSG_BN_WHISPER_INFORM', 'BN outgoing', 'Another Friend', 43)
+    assert(history.messages[4] == 'To Another Friend: BN outgoing' and history.messageColor[2] == .8)
+    openChat:fire('OnClick', 'LeftButton'); composer:SetText('BN follow up'); composer:fire('OnEnterPressed')
+    assert(bnSent[2][1] == 43 and bnSent[2][2] == 'BN follow up')
+    assert(#systemHistory.messages == 0, 'whispers must not be duplicated in System Messages')
+    emit('CHAT_MSG_BN_WHISPER_PLAYER_OFFLINE', 'Friend is offline', '')
+    assert(#systemHistory.messages == 1 and #history.messages == 4, 'offline notices remain system messages')
+
+    -- Missing, invalid, and restricted recipients must never reuse a previous contact.
+    for _, recipient in ipairs({false, 0, -1, math.huge, 'restricted'}) do
+        issecretvalue = function(value) return value == 'restricted' end
+        emit('CHAT_MSG_BN_WHISPER', 'unreplyable', 'Friend', recipient or nil)
+        openChat:fire('OnClick', 'LeftButton'); composer:SetText('keep draft'); composer:fire('OnEnterPressed')
+        assert(#bnSent == 2 and composer:HasFocus() and composer:GetText() == 'keep draft')
+        composer:fire('OnEscapePressed')
+    end
+    emit('CHAT_MSG_WHISPER', 'restricted sender', 'restricted')
+    openChat:fire('OnClick', 'LeftButton'); composer:SetText('do not misdirect'); composer:fire('OnEnterPressed')
+    assert(#sent == count + 2 and composer:HasFocus())
+    composer:fire('OnEscapePressed')
+    issecretvalue = oldSecret
+
+    local stockInput, slash = widget('EditBox', nil, UIParent), nil
+    stockInput:SetScript('OnEnterPressed', function(self) slash = self:GetText() end)
+    function stockInput:GetScript(event) return self.scripts[event] end
+    local oldUtil = ChatFrameUtil
+    ChatFrameUtil = { ChooseBoxForSend = function() return stockInput end }
+    openChat:fire('OnClick', 'LeftButton'); composer:SetText('/w New-Realm hello'); composer:fire('OnEnterPressed')
+    assert(slash == '/w New-Realm hello' and not composer:IsShown(), 'new conversations use the stock slash parser')
+    ChatFrameUtil = oldUtil
+
+    contextAction(chatButton(whispers), 'Minimize'); tick()
+    emit('CHAT_MSG_WHISPER', 'shared whisper', 'Friend-Realm'); tick()
+    assert(whisperDB.whisperChat.state == 'minimized' and sharedToast:IsVisible())
+    assert(sharedToast.parts[1]:GetText() == 'Friend-Realm: shared whisper')
+    openChat:fire('OnClick', 'LeftButton')
+    assert(sharedComposer:HasFocus() and not composer:IsVisible())
+    sharedComposer:SetText('shared reply'); sharedComposer:fire('OnEnterPressed')
+    assert(sent[#sent][1] == 'shared reply' and sent[#sent][4] == 'Friend-Realm')
+    pickChat('Whispers')
+    assert(whispers:IsVisible() and whisperDB.whisperChat.state == 'docked' and not sharedToast:IsVisible())
+    UIErrorsFrame, BNSendWhisper, issecretvalue = oldErrors, oldBNSend, oldSecret
+end
+
+-- If the slash override fires while typing, it must insert rather than swallow the key.
+do
+    local oldUtil = ChatFrameUtil
+    for _, state in ipairs({ 'docked', 'floating', 'minimized' }) do
+        initialize({ localChat = { state = state } })
+        local openChat
+        for _, f in ipairs(frames) do
+            if f.name == 'BetterChatOpenChatButton' then openChat = f end
+        end
+        local function focusedComposer()
+            for _, f in ipairs(frames) do
+                if f.kind == 'EditBox' and f:IsVisible() and f:HasFocus() then return f end
+            end
+            error('no focused composer')
+        end
+        local stockInput, command = widget('EditBox', nil, UIParent), nil
+        stockInput:SetScript('OnEnterPressed', function(self) command = self:GetText() end)
+        function stockInput:GetScript(event) return self.scripts[event] end
+        ChatFrameUtil = { ChooseBoxForSend = function() return stockInput end }
+
+        openChat:fire('OnClick', 'LeftButton')
+        local composer = focusedComposer()
+        openChat:fire('OnClick', 'RightButton')
+        assert(composer:GetText() == '/' and focusedComposer() == composer,
+            'Enter followed by the slash binding must retain the slash in the active composer: ' .. state)
+        composer:Insert('e waves'); composer:fire('OnEnterPressed')
+        assert(command == '/e waves' and not composer:IsShown(), 'the full emote must reach the stock slash parser')
+
+        openChat:fire('OnClick', 'RightButton')
+        composer = focusedComposer()
+        assert(composer:GetText() == '/', 'slash alone still opens chat with exactly one slash')
+        composer:SetText('before after'); composer:SetCursorPosition(6)
+        openChat:fire('OnClick', 'RightButton')
+        assert(composer:GetText() == 'before/ after' and composer:GetCursorPosition() == 7,
+            'a bound slash inserts at the cursor without replacing the draft')
+        openChat:fire('OnClick', 'LeftButton')
+        assert(composer:GetText() == 'before/ after', 'a repeated Enter binding must not replace or submit the draft')
+        composer:SetText(''); composer:fire('OnTabPressed')
+        local switched = focusedComposer()
+        openChat:fire('OnClick', 'RightButton')
+        assert(switched:GetText() == '/' and focusedComposer() == switched,
+            'typing a bound slash must not switch back to Local')
+        switched:fire('OnEscapePressed')
+    end
+    ChatFrameUtil = oldUtil
+end
+
 do
     function hooksecurefunc(target, method, after)
         if type(target) == 'string' then target, method, after = _G, target, method end
@@ -1040,4 +1241,4 @@ do
     assert(not findToggle():GetChecked() and ChatFrame1:IsVisible(), 'opt-out must survive reload')
 end
 
-print('PASS: item links, icon-only buttons, short titles, chat backdrops and fades, stock visibility, timeouts, loot, membership, Shared timing, chat states and composer')
+print('PASS: item links, icon-only buttons, short titles, chat backdrops and fades, stock visibility, timeouts, loot, membership, whispers, Shared timing, chat states and composer')

@@ -38,6 +38,40 @@ local function tradeChannelTarget()
     end
 end
 
+local function createWhisperChannel()
+    local target, battleNet
+    return {
+        key = "whisperChat", settingsKey = "whisperSettings", title = "Whispers", sendType = "WHISPER",
+        events = {
+            CHAT_MSG_WHISPER = "WHISPER", CHAT_MSG_WHISPER_INFORM = "WHISPER_INFORM",
+            CHAT_MSG_BN_WHISPER = "BN_WHISPER", CHAT_MSG_BN_WHISPER_INFORM = "BN_WHISPER_INFORM",
+        },
+        onMessage = function(event, sender, bnetAccountID)
+            battleNet = event == "CHAT_MSG_BN_WHISPER" or event == "CHAT_MSG_BN_WHISPER_INFORM"
+            local recipient = sender
+            if battleNet then recipient = bnetAccountID end
+            -- Never inspect restricted recipients, or fall back to an older conversation.
+            target = nil
+            if issecretvalue and issecretvalue(recipient) then return end
+            if battleNet then
+                if type(recipient) == "number" and recipient > 0 and recipient < math.huge then target = recipient end
+            elseif type(recipient) == "string" and recipient ~= "" then
+                target = recipient
+            end
+        end,
+        sendMessage = function(text)
+            if not target then
+                return false, "BetterChat: No whisper recipient. Use /w Name message or /r message."
+            end
+            if battleNet then
+                if not BNSendWhisper then return false end
+                return BNSendWhisper(target, text)
+            end
+            return C_ChatInfo.SendChatMessage(text, "WHISPER", nil, target)
+        end,
+    }
+end
+
 local CHANNELS = {
     {
         key = "localChat", settingsKey = "settings", title = "Local", sendType = "SAY",
@@ -67,7 +101,6 @@ local CHANNELS = {
         key = "systemChat", settingsKey = "systemSettings", title = "System Messages",
         events = {
             CHAT_MSG_SYSTEM = "SYSTEM", CHAT_MSG_BN = "BN",
-            CHAT_MSG_BN_WHISPER = "BN_WHISPER", CHAT_MSG_BN_WHISPER_INFORM = "BN_WHISPER_INFORM",
             CHAT_MSG_BN_WHISPER_PLAYER_OFFLINE = "BN_WHISPER_PLAYER_OFFLINE",
             CHAT_MSG_BN_INLINE_TOAST_ALERT = "BN_INLINE_TOAST_ALERT",
             CHAT_MSG_BN_INLINE_TOAST_BROADCAST = "BN_INLINE_TOAST_BROADCAST",
@@ -93,6 +126,7 @@ local CHANNELS = {
         events = { CHAT_MSG_CHANNEL = "CHANNEL" }, channelID = function() return TRADE_CHANNEL_ID end,
         getTarget = tradeChannelTarget,
     },
+    createWhisperChannel(),
 }
 
 local function finiteNumber(value, fallback)
@@ -476,7 +510,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
                 text = name .. " says: " .. text
             elseif chatType == "YELL" or chatType == "MONSTER_YELL" then
                 text = name .. " yells: " .. text
-            elseif chatType == "BN_WHISPER_INFORM" then
+            elseif chatType == "WHISPER_INFORM" or chatType == "BN_WHISPER_INFORM" then
                 text = "To " .. name .. ": " .. text
             else
                 text = name .. ": " .. text
@@ -515,12 +549,16 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
         -- Reserve enough room for a full line even when the font metrics are fractional.
         return math.ceil(lineMetrics:GetLineHeight())
     end
+    local function expandedHeight()
+        return math.max(MIN_HEIGHT, finiteNumber(layout.stackHeight, finiteNumber(layout.height, DEFAULT_HEIGHT)))
+    end
+
     renderToast = function()
         local host = state == "floating" and floating or layoutFrame
         local width, availableHeight = host:GetWidth(), host:GetHeight()
         local fontObject = messages:GetFontObject()
         local lineHeight = toastLineHeight()
-        local maxHeight = state == "floating" and availableHeight or stack:GetMaxHeight()
+        local maxHeight = state == "floating" and availableHeight or math.min(expandedHeight(), stack:GetMaxHeight())
         local heightLimit = math.max(lineHeight, maxHeight - 2 * CHAT_TOP_PADDING)
         local displayLimit = math.max(0, availableHeight - 2 * CHAT_TOP_PADDING)
 
@@ -700,7 +738,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
         for _, event in ipairs(channel.membershipEvents) do window:RegisterEvent(event) end
     end
 
-    window:SetScript("OnEvent", function(_, event, text, sender, _, _, _, _, zoneChannelID, channelIndex)
+    window:SetScript("OnEvent", function(_, event, text, sender, _, _, _, _, zoneChannelID, channelIndex, _, _, _, _, bnetAccountID)
         local chatType = channel.events[event]
         if not chatType then
             if channel.membershipEvents then refreshAvailability() end
@@ -712,6 +750,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
         end
         if not (issecretvalue and issecretvalue(text)) and (type(text) ~= "string" or text == "") then return end
 
+        if channel.onMessage then channel.onMessage(event, sender, bnetAccountID) end
         local colorType
         if chatType == "CHANNEL" and not (issecretvalue and issecretvalue(channelIndex)) and type(channelIndex) == "number" then
             colorType = "CHANNEL" .. channelIndex
@@ -784,8 +823,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
         local top, bottom = stackChrome(chatInput and chatInput:IsShown())
         if window:IsShown() then
             local minimum = MIN_HEIGHT
-            local wanted = finiteNumber(layout.stackHeight, finiteNumber(layout.height, DEFAULT_HEIGHT))
-            return top, bottom, minimum, math.max(minimum, wanted)
+            return top, bottom, minimum, expandedHeight()
         elseif toast:IsShown() then
             local minimum = math.min(toastWanted, toastLineHeight() + 2 * CHAT_TOP_PADDING)
             return top, bottom, minimum, math.max(minimum, toastWanted)

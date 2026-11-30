@@ -1,6 +1,6 @@
 ## Interface: 16001
 ## Title: BetterChat
-## Notes: Separate windows for nearby and guild chat.
+## Notes: Separate windows for local, guild, party, whispers, and channel chat.
 ## Version: 0.1.0
 ## SavedVariables: BetterChatDB
 

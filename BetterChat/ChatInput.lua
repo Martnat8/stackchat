@@ -137,7 +137,8 @@ local function createInput(layoutFrame)
             end
         else
             local channel = targets[self].channel
-            local ok, result = pcall(function()
+            local ok, result, sendError = pcall(function()
+                if channel.sendMessage then return channel.sendMessage(text) end
                 if not channel.getTarget then return sendChatMessage(text, channel.sendType) end
                 local target = channel.getTarget()
                 if not target or target <= 0 then return false end
@@ -146,7 +147,7 @@ local function createInput(layoutFrame)
             if ok and result ~= false then
                 closeInput(self)
             else
-                showError("BetterChat: Could not send the message. Try the stock chat box.")
+                showError(sendError or "BetterChat: Could not send the message. Try the stock chat box.")
             end
         end
     end)
@@ -191,7 +192,11 @@ function addon.RegisterChatInputBindings()
     local binding = CreateFrame("Button", "BetterChatOpenChatButton", UIParent)
     binding:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     binding:SetScript("OnClick", function(_, button)
-        if activeInput then return end
+        if activeInput then
+            -- If the slash override wins over edit-box input, keep it as typed text.
+            if button == "RightButton" then activeInput:Insert("/") end
+            return
+        end
         if button == "RightButton" then
             openInput(defaultDestination, "/", 1)
         else
