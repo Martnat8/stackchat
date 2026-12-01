@@ -1,9 +1,9 @@
-name: Validate and release addon
+name: Validate and release StackChat
 
 on:
   push:
     branches: [main]
-    tags: ["v*"]
+    tags: ['v*']
   pull_request:
     branches: [main]
 
@@ -15,13 +15,12 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository history
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      # Keep this guard inline: do not execute a contributor-controlled script.
+      # Compare Git objects without running contributor-controlled scripts.
       - name: Reject version changes in pull requests
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -29,11 +28,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Bootstrap VERSION from the pre-existing TOC when adopting this tooling.
-          if git cat-file -e "$BASE:VERSION" 2>/dev/null; then
-            base_version=$(git show "$BASE:VERSION")
+          ancestor=$(git merge-base "$BASE" "$HEAD")
+          if git cat-file -e "$ancestor:VERSION" 2>/dev/null; then
+            base_version=$(git show "$ancestor:VERSION")
           else
-            base_version=$(git show "$BASE:KnownPlayers/KnownPlayers.toc" | sed -n 's/^## Version: //p')
+            # One-time bootstrap from the old BetterChat manifest.
+            legacy_version=$(git show "$ancestor:BetterChat/BetterChat.toc" | sed -n 's/^## Version: //p')
+            test "$legacy_version" = 0.1.0
+            base_version=0.1.0b1
           fi
           test -n "$base_version"
           check_version() {
@@ -43,17 +45,14 @@ jobs:
             fi
           }
           check_version "$(git show "$HEAD:VERSION")" VERSION
-          check_version "$(git show "$HEAD:KnownPlayers/KnownPlayers.toc" | sed -n 's/^## Version: //p')" TOC
-          check_version "$(git show "$HEAD:KnownPlayers/Core.lua" | sed -n 's/^local ADDON_VERSION = "\([^"]*\)"$/\1/p')" Core.lua
-          check_version "$(git show "$HEAD:README.md" | sed -n 's/^\*\*Version:\*\* \([^ ]*\) *$/\1/p')" README.md
-          check_version "$(git show "$HEAD:KnownPlayers/README.txt" | sed -n 's/^KnownPlayers \([^ ]*\) (WoW Forever, Interface 16001)$/\1/p')" README.txt
+          check_version "$(git show "$HEAD:StackChat/StackChat.toc" | sed -n 's/^## Version: //p')" TOC
+          check_version "$(git show "$HEAD:README.md" | sed -n 's/^\*\*Version:\*\* \([^ ]*\)[[:blank:]]*$/\1/p')" README.md
 
   changelog:
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    if: github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && !github.event.deleted)
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository history
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -65,68 +64,67 @@ jobs:
         run: bash scripts/check-changelog.sh --range "$BASE" "$HEAD"
 
   validate:
+    if: github.event_name == 'pull_request' || !github.event.deleted
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: '22'
 
-      - name: Test release tooling
+      - name: Authorize and validate release tag
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+          ACTOR: ${{ github.actor }}
+          OWNER: ${{ github.repository_owner }}
+          CREATED: ${{ github.event.created }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$ACTOR" = "$OWNER" || { echo 'Only the repository owner may publish releases'; exit 1; }
+          test "$CREATED" = true || { echo 'Release tags cannot be moved or reused'; exit 1; }
+          test "$(git cat-file -t "refs/tags/$TAG")" = tag || { echo 'Release tags must be annotated'; exit 1; }
+          test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$(git rev-parse HEAD)" || { echo 'Release tag must point to the checked-out commit'; exit 1; }
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main || { echo 'Release commit must be on main'; exit 1; }
+          node scripts/check-version.mjs
+
+      - name: Test release tooling and addon manifest
         run: node --test scripts/*.test.mjs
 
       - name: Check version metadata and changelog
         run: node scripts/check-version.mjs
 
-      - name: Install Lua 5.1 compiler
+      - name: Install Lua 5.1
         run: sudo apt-get update && sudo apt-get install -y lua5.1
 
       - name: Validate Lua syntax
-        run: |
-          find KnownPlayers -type f -name '*.lua' -print0 | xargs -0 -r luac5.1 -p
+        run: find StackChat tests -type f -name '*.lua' -exec luac5.1 -p {} +
 
-      - name: Test addon behavior
-        run: |
-          for test in tests/*.lua; do lua5.1 "$test" || exit "$?"; done
-
-      - name: Check the addon manifest and startup
+      - name: Test addon behavior and startup
         shell: bash
         run: |
-          mapfile -d '' modules < <(find KnownPlayers -type f -name '*.lua' -print0)
-          lua5.1 scripts/check-startup.lua "${modules[@]}"
-
-      - name: Authorize and validate release tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          TAG: ${{ github.ref_name }}
-          ACTOR: ${{ github.actor }}
-          OWNER: ${{ github.repository_owner }}
-        run: |
-          test "$ACTOR" = "$OWNER" || { echo 'Only the repository owner may publish releases'; exit 1; }
-          node scripts/check-version.mjs
+          for test in tests/*.lua; do lua5.1 "$test"; done
 
   release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.actor == github.repository_owner
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && github.actor == github.repository_owner
     needs: validate
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
 
       - name: Package installable addon ZIP
         env:
           TAG: ${{ github.ref_name }}
-        run: |
-          zip -r "KnownPlayers-${TAG}.zip" KnownPlayers -x '*.bak' '*.tmp' '*~'
+        run: git archive --format=zip --output="StackChat-${TAG}.zip" HEAD StackChat/
 
       - name: Publish GitHub release
         env:
@@ -134,9 +132,10 @@ jobs:
           TAG: ${{ github.ref_name }}
         shell: bash
         run: |
-          args=(--verify-tag --notes-file CHANGELOG.md --title "KnownPlayers $TAG")
+          set -euo pipefail
+          args=(--verify-tag --notes-file CHANGELOG.md --title "StackChat $TAG")
           if [[ "$TAG" =~ b[0-9]+$ ]]; then
             args+=(--prerelease)
           fi
           # Creation fails for an existing release; never edit or replace it.
-          gh release create "$TAG" "KnownPlayers-${TAG}.zip" "${args[@]}"
+          gh release create "$TAG" "StackChat-${TAG}.zip" "${args[@]}"

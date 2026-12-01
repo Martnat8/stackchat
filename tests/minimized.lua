@@ -201,12 +201,12 @@ MenuUtil = { CreateContextMenu = function(_, fn)
     fn(nil, menuDescription(menu, {}))
 end }
 local function initialize(db)
-    frames, menu, menuOwner, BetterChatDB = {}, nil, nil, db
+    frames, menu, menuOwner, StackChatDB = {}, nil, nil, db
     local addon = {}
-    for file in io.lines('BetterChat/BetterChat.toc') do
-        if file:match('%.lua$') then assert(loadfile('BetterChat/'..file))('BetterChat', addon) end
+    for file in io.lines('StackChat/StackChat.toc') do
+        if file:match('%.lua$') then assert(loadfile('StackChat/'..file))('StackChat', addon) end
     end
-    frames[1]:fire('OnEvent', 'ADDON_LOADED', 'BetterChat')
+    frames[1]:fire('OnEvent', 'ADDON_LOADED', 'StackChat')
 end
 local db = { generalChat = { shown = true }, tradeChat = { shown = true, minimized = true },
     systemChat = { shown = true }, localChat = { minimized = false },
@@ -231,7 +231,7 @@ for _, f in ipairs(frames) do
         if title.text == 'General' and f.choices.none then generalModeDropdown, generalMode = f, f.choices end
     end
     if f.scripts.OnUpdate and f.parent == UIParent then driver = f end
-    if f.name == 'BetterChatOpenChatButton' then binding = f end
+    if f.name == 'StackChatOpenChatButton' then binding = f end
 end
 local function chatButton(chat)
     for _, f in ipairs(frames) do
@@ -394,6 +394,11 @@ assert(input.shown and input:GetText() == 'draft' and input:GetCursorPosition() 
 input:fire('OnEnterPressed'); assert(sent[1][2] == 'CHANNEL' and sent[1][4] == 4)
 binding:fire('OnClick', 'LeftButton'); assert(input.shown)
 input:SetText('/g'); input:fire('OnEnterPressed'); assert(guildInput.shown and not input.shown)
+guildInput:fire('OnEscapePressed')
+binding:fire('OnClick', 'RightButton')
+localInput:SetText('/g '); localInput:fire('OnTextChanged', true)
+assert(guildInput:HasFocus() and guildInput:GetText() == '' and not localInput:IsShown(),
+    'the Guild shortcut should still switch to an empty composer on space')
 guildInput:fire('OnEscapePressed')
 
 local chatHost = general:GetParent()
@@ -662,7 +667,7 @@ do
         if f.events.CHAT_MSG_PARTY then party = f end
         if f.events.CHAT_MSG_GUILD then guildChat = f end
         if f.events.CHAT_MSG_SAY then localComposer = child(f.parent, 'EditBox') end
-        if f.name == 'BetterChatOpenChatButton' then composerBinding = f end
+        if f.name == 'StackChatOpenChatButton' then composerBinding = f end
         if f.kind == 'DropdownButton' and f.parent.parts[1] and f.parent.parts[1].text == 'Shared' then dropdown = f end
         if f.scripts.OnUpdate and f.parent == UIParent then driver = f end
         if f.scripts.OnUpdate and f.parent ~= UIParent then sharedToast = f end
@@ -794,7 +799,7 @@ do
                 and f.points.TOPLEFT and f.points.TOPLEFT[1]:GetText() == label then return f end
         end
     end
-    local globalTimeout = assert(durationDropdown('BetterChat', 'Default visibility timeout'))
+    local globalTimeout = assert(durationDropdown('StackChat', 'Default visibility timeout'))
     local localTimeout = assert(durationDropdown('Local', 'Visibility timeout'))
     local guildTimeout = assert(durationDropdown('Guild', 'Visibility timeout'))
     assert(timeoutDB.global.windowSeconds == 30 and globalTimeout:GetText() == '30s')
@@ -846,7 +851,7 @@ do
     advanceToast(sharedToast, 1.25); assert(sharedToast:GetAlpha() == .5)
     advanceToast(sharedToast, 1); assert(not sharedToast:IsVisible())
     initialize(timeoutDB)
-    assert(durationDropdown('BetterChat', 'Default visibility timeout'):GetText() == '2m')
+    assert(durationDropdown('StackChat', 'Default visibility timeout'):GetText() == '2m')
     assert(durationDropdown('Local', 'Visibility timeout'):GetText() == '5s')
 end
 
@@ -877,7 +882,7 @@ do
     for _, f in ipairs(frames) do
         if f.events.CHAT_MSG_SAY then localWindow = f end
         if f.kind == 'EditBox' and not sharedComposer then sharedComposer = f end
-        if f.name == 'BetterChatOpenChatButton' then openChat = f end
+        if f.name == 'StackChatOpenChatButton' then openChat = f end
         if f.scripts.OnUpdate and f.hyperlinks == true then sharedToast = f end
     end
     local composer = child(localWindow.parent, 'EditBox')
@@ -1007,7 +1012,7 @@ do
         if f.events.CHAT_MSG_GUILD then guildComposer = child(f.parent, 'EditBox') end
         if f.events.CHAT_MSG_PARTY then partyComposer = child(f.parent, 'EditBox') end
         if not sharedComposer and f.kind == 'EditBox' then sharedComposer = f end
-        if f.name == 'BetterChatOpenChatButton' then openChat = f end
+        if f.name == 'StackChatOpenChatButton' then openChat = f end
         if f.kind == 'DropdownButton' and f.parent.parts[1] and f.parent.parts[1].text == 'Shared' then dropdown = f end
         if f.scripts.OnUpdate and f.parent == UIParent then driver = f end
         if f.scripts.OnUpdate and f.parent ~= UIParent then sharedToast = f end
@@ -1032,10 +1037,23 @@ do
         input:fire('OnTabPressed')
     end
     assert(composer:HasFocus(), 'Whispers must participate in Tab navigation')
+    composer:fire('OnEscapePressed')
+    for _, event in ipairs({'OnEnterPressed', 'OnTabPressed'}) do
+        openChat:fire('OnClick', 'RightButton')
+        assert(localComposer:HasFocus())
+        localComposer:SetText('/W'); localComposer:fire(event)
+        assert(composer:HasFocus() and composer:GetText() == '' and not localComposer:IsShown(),
+            '/w should switch to an empty Whispers composer on ' .. event)
+        composer:fire('OnEscapePressed')
+    end
+    openChat:fire('OnClick', 'LeftButton')
     local count = #sent
     composer:SetText('No recipient yet'); composer:fire('OnEnterPressed')
     assert(#sent == count and composer:HasFocus() and composer:GetText() == 'No recipient yet')
     assert(errors[#errors]:find('/w Name message', 1, true))
+    composer:SetText('/r'); composer:fire('OnEnterPressed')
+    assert(composer:HasFocus() and errors[#errors]:find('No incoming whisper', 1, true),
+        '/r should report when nobody has whispered the player')
 
     ChatTypeInfo.WHISPER = {r = 1, g = .5, b = 1}
     ChatTypeInfo.WHISPER_INFORM = {r = 1, g = .4, b = 1}
@@ -1050,6 +1068,14 @@ do
     assert(history.messages[2] == 'To Other-Realm: outgoing' and history.messageColor[2] == .4)
     openChat:fire('OnClick', 'LeftButton'); composer:SetText('follow up'); composer:fire('OnEnterPressed')
     assert(sent[#sent][4] == 'Other-Realm', 'outgoing whispers must update the conversation target')
+    openChat:fire('OnClick', 'RightButton')
+    localComposer:SetText('/R '); localComposer:fire('OnTextChanged', true)
+    local playerReply = '/w Friend-Realm '
+    assert(composer:HasFocus() and composer:GetText() == playerReply and composer:GetCursorPosition() == #playerReply,
+        '/r with a space should prefill the full incoming sender, not the last outgoing recipient')
+    composer:SetText('/r'); composer:fire('OnEnterPressed')
+    assert(composer:GetText() == playerReply, '/r also works inside the Whispers composer')
+    composer:fire('OnEscapePressed')
 
     emit('CHAT_MSG_BN_WHISPER', 'BN hello', 'Real Friend', 42)
     assert(history.messages[3] == 'Real Friend: BN hello' and history.messageColor[1] == 0)
@@ -1075,6 +1101,11 @@ do
     openChat:fire('OnClick', 'LeftButton'); composer:SetText('do not misdirect'); composer:fire('OnEnterPressed')
     assert(#sent == count + 2 and composer:HasFocus())
     composer:fire('OnEscapePressed')
+    openChat:fire('OnClick', 'RightButton')
+    localComposer:SetText('/r'); localComposer:fire('OnTabPressed')
+    assert(localComposer:HasFocus() and errors[#errors]:find('No incoming whisper', 1, true),
+        'a restricted incoming sender must not reuse the previous reply target')
+    localComposer:fire('OnEscapePressed')
     issecretvalue = oldSecret
 
     local stockInput, slash = widget('EditBox', nil, UIParent), nil
@@ -1082,7 +1113,36 @@ do
     function stockInput:GetScript(event) return self.scripts[event] end
     local oldUtil = ChatFrameUtil
     ChatFrameUtil = { ChooseBoxForSend = function() return stockInput end }
-    openChat:fire('OnClick', 'LeftButton'); composer:SetText('/w New-Realm hello'); composer:fire('OnEnterPressed')
+    local oldCombat, oldAction, oldClear, oldOverride = InCombatLockdown, GetBindingAction, ClearOverrideBindings, SetOverrideBindingClick
+    local overrides, replyBinding = {}, 'REPLY'
+    InCombatLockdown = function() return false end
+    GetBindingAction = function(key) if key == 'R' then return replyBinding end end
+    ClearOverrideBindings = function() overrides = {} end
+    SetOverrideBindingClick = function(_, _, key, _, button) overrides[key] = button end
+    function openChat:GetName() return self.name end
+    openChat:fire('OnEvent', 'PLAYER_LOGIN')
+    assert(overrides.R, 'the stock R binding should open the StackChat reply composer')
+    openChat:fire('OnClick', overrides.R)
+    assert(not composer:IsShown(), 'R must not use a stale reply target after a restricted sender')
+    emit('CHAT_MSG_BN_WHISPER', 'BN again', 'Real Friend', 42)
+    openChat:fire('OnClick', overrides.R)
+    local bnReply = '/w Real Friend '
+    assert(composer:HasFocus() and composer:GetText() == bnReply and composer:GetCursorPosition() == #bnReply,
+        'R must prefill both parts of a Battle.net name')
+    emit('CHAT_MSG_WHISPER', 'a newer incoming message', 'Another-Realm')
+    openChat:fire('OnClick', overrides.R)
+    assert(composer:GetText() == bnReply .. 'r', 'the reply key should not replace an active draft or swallow typed r')
+    composer:Insert('eply'); composer:fire('OnEnterPressed')
+    assert(slash == '/w Real Friend reply', 'the full named reply should reach Blizzard unchanged even after a newer whisper')
+    replyBinding = 'MOVEFORWARD'
+    openChat:fire('OnEvent', 'UPDATE_BINDINGS')
+    assert(not overrides.R, 'a custom R binding must not be overridden')
+    InCombatLockdown, GetBindingAction, ClearOverrideBindings, SetOverrideBindingClick = oldCombat, oldAction, oldClear, oldOverride
+    openChat:fire('OnClick', 'RightButton')
+    localComposer:SetText('/w '); localComposer:fire('OnTextChanged', true)
+    assert(composer:HasFocus() and composer:GetText() == '/w ' and composer:GetCursorPosition() == 3,
+        'typing /w and a space should switch to Whispers without losing the recipient command')
+    composer:Insert('New-Realm hello'); composer:fire('OnEnterPressed')
     assert(slash == '/w New-Realm hello' and not composer:IsShown(), 'new conversations use the stock slash parser')
     ChatFrameUtil = oldUtil
 
@@ -1090,13 +1150,72 @@ do
     emit('CHAT_MSG_WHISPER', 'shared whisper', 'Friend-Realm'); tick()
     assert(whisperDB.whisperChat.state == 'minimized' and sharedToast:IsVisible())
     assert(sharedToast.parts[1]:GetText() == 'Friend-Realm: shared whisper')
-    openChat:fire('OnClick', 'LeftButton')
-    assert(sharedComposer:HasFocus() and not composer:IsVisible())
+    openChat:fire('OnClick', 'RightButton')
+    localComposer:SetText('/w'); localComposer:fire('OnEnterPressed')
+    assert(sharedComposer:HasFocus() and sharedComposer:GetText() == '' and not composer:IsVisible(),
+        '/w routes to Shared when Whispers is minimized')
     sharedComposer:SetText('shared reply'); sharedComposer:fire('OnEnterPressed')
     assert(sent[#sent][1] == 'shared reply' and sent[#sent][4] == 'Friend-Realm')
+    openChat:fire('OnClick', 'RightButton')
+    localComposer:SetText('/r'); localComposer:fire('OnTabPressed')
+    assert(sharedComposer:HasFocus() and sharedComposer:GetText() == playerReply and not composer:IsVisible(),
+        '/r opens the named reply in Shared when Whispers is minimized')
+    sharedComposer:fire('OnEscapePressed')
     pickChat('Whispers')
     assert(whispers:IsVisible() and whisperDB.whisperChat.state == 'docked' and not sharedToast:IsVisible())
     UIErrorsFrame, BNSendWhisper, issecretvalue = oldErrors, oldBNSend, oldSecret
+end
+
+-- Blizzard's Group Finder calls SendTell, which delegates to SendTellWithMessage.
+do
+    local oldUtil, oldWhisperCommand, oldSecret = ChatFrameUtil, SLASH_WHISPER1, issecretvalue
+    local stockInput = widget('EditBox', nil, UIParent)
+    local slash, nativeCall
+    function stockInput:GetScript(event) return self.scripts[event] end
+    stockInput:SetScript('OnEnterPressed', function(self) slash = self:GetText() end)
+    SLASH_WHISPER1 = '/flüstern'
+    ChatFrameUtil = {
+        ChooseBoxForSend = function() return stockInput end,
+        SendTellWithMessage = function(...) nativeCall = {...}; return 'native' end,
+        SendTell = function(name, chatFrame) return ChatFrameUtil.SendTellWithMessage(name, '', chatFrame) end,
+    }
+    local db = { global = { hideStockChat = true } }
+    initialize(db)
+    local whispers, composer, sharedComposer, localComposer, openChat
+    for _, f in ipairs(frames) do
+        if f.events.CHAT_MSG_WHISPER then whispers, composer = f, child(f.parent, 'EditBox') end
+        if f.events.CHAT_MSG_SAY then localComposer = child(f.parent, 'EditBox') end
+        if not sharedComposer and f.kind == 'EditBox' then sharedComposer = f end
+        if f.name == 'StackChatOpenChatButton' then openChat = f end
+    end
+
+    openChat:fire('OnClick', 'LeftButton')
+    localComposer:SetText('Local draft')
+    ChatFrameUtil.SendTell('Leader-Realm')
+    local prefix = SLASH_WHISPER1 .. ' Leader-Realm '
+    assert(composer:HasFocus() and composer:GetText() == prefix and composer:GetCursorPosition() == #prefix,
+        'Group Finder should focus an addressed StackChat whisper')
+    assert(not localComposer:IsShown() and not nativeCall and not slash, 'opening a whisper should not use the stock box or send')
+    composer:Insert('Can I join?'); composer:fire('OnEnterPressed')
+    assert(slash == prefix .. 'Can I join?' and not composer:IsShown(), 'the addressed whisper should reach Blizzard on Enter')
+
+    contextAction(chatButton(whispers), 'Minimize'); tick()
+    ChatFrameUtil.SendTellWithMessage('Other-Realm', 'Hello')
+    assert(sharedComposer:HasFocus() and sharedComposer:GetText() == SLASH_WHISPER1 .. ' Other-Realm Hello'
+        and sharedComposer:GetCursorPosition() == #sharedComposer:GetText() and not composer:IsVisible(),
+        'a prefilled UI whisper should use Shared when Whispers is minimized')
+    sharedComposer:fire('OnEscapePressed')
+
+    local restricted = 'restricted'
+    issecretvalue = function(value) return value == restricted end
+    assert(ChatFrameUtil.SendTell(restricted) == 'native' and nativeCall[1] == restricted and not sharedComposer:IsShown(),
+        'restricted names should be left to Blizzard')
+    db.global.hideStockChat = false
+    local preferredFrame = {}
+    assert(ChatFrameUtil.SendTell('Stock-Realm', preferredFrame) == 'native' and nativeCall[1] == 'Stock-Realm'
+        and nativeCall[2] == '' and nativeCall[3] == preferredFrame and not sharedComposer:IsShown(),
+        'showing stock chat should restore native UI whisper behavior')
+    ChatFrameUtil, SLASH_WHISPER1, issecretvalue = oldUtil, oldWhisperCommand, oldSecret
 end
 
 -- If the slash override fires while typing, it must insert rather than swallow the key.
@@ -1106,7 +1225,7 @@ do
         initialize({ localChat = { state = state } })
         local openChat
         for _, f in ipairs(frames) do
-            if f.name == 'BetterChatOpenChatButton' then openChat = f end
+            if f.name == 'StackChatOpenChatButton' then openChat = f end
         end
         local function focusedComposer()
             for _, f in ipairs(frames) do
@@ -1181,7 +1300,7 @@ do
     initialize(stockDB)
     local function findToggle()
         for _, f in ipairs(frames) do
-            if not f:GetParent() and f.parts[1] and f.parts[1]:GetText() == 'BetterChat' then
+            if not f:GetParent() and f.parts[1] and f.parts[1]:GetText() == 'StackChat' then
                 for _, part in ipairs(f.parts) do
                     if part:GetText() == 'Hide stock WoW chat' then return part.points.LEFT[1] end
                 end
@@ -1203,7 +1322,7 @@ do
     local composer, binding
     for _, f in ipairs(frames) do
         if f.events.CHAT_MSG_SAY then assert(f:IsVisible()); composer = child(f.parent, 'EditBox') end
-        if f.name == 'BetterChatOpenChatButton' then binding = f end
+        if f.name == 'StackChatOpenChatButton' then binding = f end
     end
     local nativeCommand
     ChatFrame1EditBox:SetScript('OnEnterPressed', function(self) nativeCommand = self:GetText() end)

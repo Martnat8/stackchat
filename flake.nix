@@ -1,5 +1,5 @@
 {
-  description = "KnownPlayers addon development environment";
+  description = "StackChat addon development environment";
 
   inputs.nixpkgs.url = "https://flakehub.com/f/DeterminateSystems/nixpkgs-weekly/0.1";
 
@@ -25,6 +25,7 @@
               git
               bashInteractive
               zip
+              unzip
               actionlint
               shellcheck
             ];

@@ -1,8 +1,8 @@
 ## Interface: 16001
-## Title: BetterChat
+## Title: StackChat
 ## Notes: Separate windows for local, guild, party, whispers, and channel chat.
-## Version: 0.1.0
-## SavedVariables: BetterChatDB
+## Version: 0.1.0b1
+## SavedVariables: StackChatDB
 
 Settings.lua
 ChatInput.lua

@@ -24,7 +24,7 @@ end
 function addon.EnableChatLinks(frame)
     frame:SetHyperlinksEnabled(true)
     frame:SetScript("OnHyperlinkClick", function(self, link, text, button)
-        -- Right-click is reserved for BetterChat's layout menu.
+        -- Right-click is reserved for StackChat's layout menu.
         if button ~= "LeftButton" or not SetItemRef then return end
         if issecretvalue and (issecretvalue(link) or issecretvalue(text)) then return end
         SetItemRef(link, text, button, self)
@@ -66,11 +66,21 @@ local function submitSlashCommand(text)
 end
 
 local function routeCommand(input, text)
-    local route = commandRoutes[text:lower()]
+    local command = text:lower()
+    local route = commandRoutes[command] or commandRoutes[(command:gsub(" $", ""))]
     if not route or not route.destination.isAvailable() then return false end
-    -- A nonempty prefix selects a mode within a window. Leave it alone if already there.
-    if targets[input] == route.destination and route.prefix ~= "" then return false end
-    openInput(route.destination, route.prefix, #route.prefix)
+    local prefix, errorText = route.prefix
+    if type(prefix) == "function" then
+        prefix, errorText = prefix()
+    elseif input and targets[input] == route.destination and prefix ~= "" then
+        -- A fixed nonempty prefix is already present in the destination box.
+        return false
+    end
+    if prefix then
+        openInput(route.destination, prefix, #prefix)
+    elseif errorText then
+        showError(errorText)
+    end
     return true
 end
 
@@ -105,8 +115,8 @@ local function createInput(layoutFrame)
     input:SetScript("OnTextChanged", function(self, userInput)
         if not userInput then return end
         -- Route after the space is inserted, so it cannot land in the destination box.
-        local command = self:GetText():match("^(/%S+) $")
-        if command then routeCommand(self, command) end
+        local text = self:GetText()
+        if text:find("^/%S+ $") then routeCommand(self, text) end
     end)
     input:SetScript("OnTabPressed", function(self)
         local text = self:GetText()
@@ -133,7 +143,7 @@ local function createInput(layoutFrame)
             if ok and submitted then
                 closeInput(self)
             else
-                showError("BetterChat: Could not run the command. Try the stock chat box.")
+                showError("StackChat: Could not run the command. Try the stock chat box.")
             end
         else
             local channel = targets[self].channel
@@ -147,7 +157,7 @@ local function createInput(layoutFrame)
             if ok and result ~= false then
                 closeInput(self)
             else
-                showError(sendError or "BetterChat: Could not send the message. Try the stock chat box.")
+                showError(sendError or "StackChat: Could not send the message. Try the stock chat box.")
             end
         end
     end)
@@ -182,23 +192,45 @@ function addon.CreateChatInput(layoutFrame, channel, shared, isMinimized, isAvai
     end
     return input, updateInput
 end
-function addon.RegisterChatInputBindings()
+function addon.RegisterChatInputBindings(options)
     -- The first registered destination is Local, the default for Enter and /.
     local defaultDestination = destinations[1]
     if not defaultDestination then return end
-    if ChatFrameUtil then wrapLinkInsertion(ChatFrameUtil, "InsertLink") end
+    if ChatFrameUtil then
+        wrapLinkInsertion(ChatFrameUtil, "InsertLink")
+        local sendTellWithMessage = ChatFrameUtil.SendTellWithMessage
+        local whisper = commandRoutes["/w"]
+        if whisper and type(sendTellWithMessage) == "function" then
+            -- Group Finder and other player menus call SendTell, which delegates here.
+            -- Bypass stock edit-box activation while the stock chat is hidden.
+            ChatFrameUtil.SendTellWithMessage = function(name, message, ...)
+                local destination = whisper.destination
+                if options.hideStockChat and destination.isAvailable()
+                    and not (issecretvalue and (issecretvalue(name) or issecretvalue(message)))
+                    and type(name) == "string" and name ~= "" and type(message) == "string" then
+                    local draft = (SLASH_WHISPER1 or "/w") .. " " .. name .. " " .. message
+                    openInput(destination, draft, #draft)
+                    return
+                end
+                return sendTellWithMessage(name, message, ...)
+            end
+        end
+    end
     wrapLinkInsertion(_G, "ChatEdit_InsertLink")
 
-    local binding = CreateFrame("Button", "BetterChatOpenChatButton", UIParent)
-    binding:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    local binding = CreateFrame("Button", "StackChatOpenChatButton", UIParent)
+    binding:RegisterForClicks("LeftButtonUp", "RightButtonUp", "MiddleButtonUp")
     binding:SetScript("OnClick", function(_, button)
         if activeInput then
-            -- If the slash override wins over edit-box input, keep it as typed text.
+            -- Keep typed text if an override wins over native edit-box input.
             if button == "RightButton" then activeInput:Insert("/") end
+            if button == "MiddleButton" then activeInput:Insert("r") end
             return
         end
         if button == "RightButton" then
             openInput(defaultDestination, "/", 1)
+        elseif button == "MiddleButton" then
+            routeCommand(nil, "/r")
         else
             local destination = lastDestination and lastDestination.isAvailable() and lastDestination or defaultDestination
             openInput(destination)
@@ -218,6 +250,9 @@ function addon.RegisterChatInputBindings()
         end
         if GetBindingAction("/", true) == "OPENCHATSLASH" then
             SetOverrideBindingClick(self, false, "/", self:GetName(), "RightButton")
+        end
+        if commandRoutes["/r"] and GetBindingAction("R", true) == "REPLY" then
+            SetOverrideBindingClick(self, false, "R", self:GetName(), "MiddleButton")
         end
     end
 

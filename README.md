@@ -1,0 +1,19 @@
+# StackChat
+
+**Version:** 0.1.0b1
+
+StackChat is a WoW: Forever addon (interface `16001`) that splits chat into stackable windows. See [chat coverage](docs/chats.md) for supported and unsupported channels.
+
+## Install or upgrade
+
+Extract a release ZIP into `Interface/AddOns` so the manifest is at `Interface/AddOns/StackChat/StackChat.toc`.
+
+StackChat replaces BetterChat. Exit WoW before upgrading and remove the old `Interface/AddOns/BetterChat` folder so both addons don't run at once. To keep your layout and settings, back up `WTF/Account/<account>/SavedVariables/BetterChat.lua`, copy it to `StackChat.lua` in the same directory, and change the top-level assignment from `BetterChatDB =` to `StackChatDB =`. Do not overwrite an existing `StackChat.lua` unless you intend to replace those settings. WoW does not automatically load saved settings from the old addon's file.
+
+## Development and releases
+
+Run `nix develop` for Node.js, Lua 5.1, and workflow linting. Run `node --test scripts/*.test.mjs`, `node scripts/check-version.mjs`, and `lua tests/minimized.lua` before opening a PR. Every commit must update `CHANGELOG.md`; keep version metadata unchanged in PRs after the initial versioning adoption.
+
+`VERSION` is the source of truth. Bump patch for fixes, minor for backward-compatible features, and major for breaking changes. Pre-releases append `b0`, `b1`, and so on. From a pre-release, `dev` increments the suffix and `prod` removes it without bumping the numeric version again. Published versions, tags, and assets are immutable.
+
+The repository owner creates releases with `node scripts/release.mjs <prod|dev> [patch|minor|major]` from a clean, synchronized `main` checkout. The helper defaults to `patch`; it updates metadata and the changelog, then creates a local commit and annotated tag. It never pushes. Once approved, push the release commit and tag atomically to the upstream repository; the tag triggers GitHub publishing.

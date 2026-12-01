@@ -1,1 +1,5 @@
 .pi/
+.direnv/
+/result
+/result-*
+/StackChat-v*.zip

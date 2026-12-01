@@ -39,29 +39,43 @@ local function tradeChannelTarget()
 end
 
 local function createWhisperChannel()
-    local target, battleNet
+    local target, battleNet, lastIncomingSender
     return {
         key = "whisperChat", settingsKey = "whisperSettings", title = "Whispers", sendType = "WHISPER",
+        -- Keep the prefix when typing a recipient; a bare /w selects reply mode.
+        commands = {
+            ["/w"] = "", ["/w "] = "/w ",
+            ["/r"] = function()
+                if lastIncomingSender then return "/w " .. lastIncomingSender .. " " end
+                return nil, "StackChat: No incoming whisper to reply to. Use /w Name message."
+            end,
+        },
         events = {
             CHAT_MSG_WHISPER = "WHISPER", CHAT_MSG_WHISPER_INFORM = "WHISPER_INFORM",
             CHAT_MSG_BN_WHISPER = "BN_WHISPER", CHAT_MSG_BN_WHISPER_INFORM = "BN_WHISPER_INFORM",
         },
         onMessage = function(event, sender, bnetAccountID)
+            local name
+            if not (issecretvalue and issecretvalue(sender)) and type(sender) == "string" and sender ~= "" then
+                name = sender
+            end
             battleNet = event == "CHAT_MSG_BN_WHISPER" or event == "CHAT_MSG_BN_WHISPER_INFORM"
-            local recipient = sender
-            if battleNet then recipient = bnetAccountID end
-            -- Never inspect restricted recipients, or fall back to an older conversation.
-            target = nil
-            if issecretvalue and issecretvalue(recipient) then return end
+            target = name
             if battleNet then
-                if type(recipient) == "number" and recipient > 0 and recipient < math.huge then target = recipient end
-            elseif type(recipient) == "string" and recipient ~= "" then
-                target = recipient
+                target = nil
+                if not (issecretvalue and issecretvalue(bnetAccountID)) and type(bnetAccountID) == "number"
+                    and bnetAccountID > 0 and bnetAccountID < math.huge then
+                    target = bnetAccountID
+                end
+            end
+            -- Outgoing whispers change the conversation target, not who last whispered us.
+            if event == "CHAT_MSG_WHISPER" or event == "CHAT_MSG_BN_WHISPER" then
+                lastIncomingSender = target and name
             end
         end,
         sendMessage = function(text)
             if not target then
-                return false, "BetterChat: No whisper recipient. Use /w Name message or /r message."
+                return false, "StackChat: No whisper recipient. Use /w Name message or /r message."
             end
             if battleNet then
                 if not BNSendWhisper then return false end
@@ -873,21 +887,21 @@ loader:RegisterEvent("ADDON_LOADED")
 loader:SetScript("OnEvent", function(self, _, loadedAddon)
     if loadedAddon ~= addonName then return end
     self:UnregisterEvent("ADDON_LOADED")
-    if type(BetterChatDB) ~= "table" then BetterChatDB = {} end
+    if type(StackChatDB) ~= "table" then StackChatDB = {} end
 
-    if type(BetterChatDB.stack) ~= "table" then BetterChatDB.stack = {} end
-    BetterChatDB.layoutMode = nil
-    if type(BetterChatDB.global) ~= "table" then BetterChatDB.global = {} end
-    local global = BetterChatDB.global
+    if type(StackChatDB.stack) ~= "table" then StackChatDB.stack = {} end
+    StackChatDB.layoutMode = nil
+    if type(StackChatDB.global) ~= "table" then StackChatDB.global = {} end
+    local global = StackChatDB.global
     if not BUTTON_ANCHORS[global.buttonCorner] then global.buttonCorner = "BELOWLEFT" end
     global.windowSeconds = addon.NormalizeVisibilityTimeout(global.windowSeconds) or DEFAULT_WINDOW_SECONDS
     global.hideStockChat = global.hideStockChat ~= false
 
     local _, defaultSize = ChatFontNormal:GetFont()
-    local legacySize = type(BetterChatDB.settings) == "table" and BetterChatDB.settings.fontSize
+    local legacySize = type(StackChatDB.settings) == "table" and StackChatDB.settings.fontSize
     local size = finiteNumber(global.fontSize, finiteNumber(legacySize, defaultSize))
     global.fontSize = math.max(MIN_FONT_SIZE, math.min(MAX_FONT_SIZE, math.floor(size + 0.5)))
-    local stack = addon.CreateChatStack(BetterChatDB.stack, MIN_WIDTH)
+    local stack = addon.CreateChatStack(StackChatDB.stack, MIN_WIDTH)
     local shared = addon.CreateMinimizedChat(stack, global, CHAT_TOP_PADDING)
     local chatControls = {}
     local category = addon.RegisterGlobalSettings(addonName, global, {
@@ -905,14 +919,14 @@ loader:SetScript("OnEvent", function(self, _, loadedAddon)
         end,
     }, MIN_FONT_SIZE, MAX_FONT_SIZE)
     for _, channel in ipairs(CHANNELS) do
-        if type(BetterChatDB[channel.key]) ~= "table" then BetterChatDB[channel.key] = {} end
-        if type(BetterChatDB[channel.settingsKey]) ~= "table" then BetterChatDB[channel.settingsKey] = {} end
-        local options = BetterChatDB[channel.settingsKey]
+        if type(StackChatDB[channel.key]) ~= "table" then StackChatDB[channel.key] = {} end
+        if type(StackChatDB[channel.settingsKey]) ~= "table" then StackChatDB[channel.settingsKey] = {} end
+        local options = StackChatDB[channel.settingsKey]
         initializeOptions(options)
-        local controls = createChatWindow(channel, BetterChatDB[channel.key], options, global, stack, shared)
+        local controls = createChatWindow(channel, StackChatDB[channel.key], options, global, stack, shared)
         chatControls[#chatControls + 1] = controls
         addon.RegisterSettings(category, channel.title, options, global, controls)
     end
     stack:Start()
-    addon.RegisterChatInputBindings()
+    addon.RegisterChatInputBindings(global)
 end)
