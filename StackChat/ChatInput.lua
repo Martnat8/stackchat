@@ -21,14 +21,30 @@ local function wrapLinkInsertion(owner, key)
     end
 end
 
+local chatLinkFrames = setmetatable({}, { __mode = "k" })
+local function isPlayerLink(link)
+    return type(link) == "string" and not (issecretvalue and issecretvalue(link))
+        and (link:match("^player:") or link:match("^BNplayer:")
+            or link:match("^playerCommunity:") or link:match("^BNplayerCommunity:")) ~= nil
+end
+
 function addon.EnableChatLinks(frame)
+    chatLinkFrames[frame] = true
     frame:SetHyperlinksEnabled(true)
-    frame:SetScript("OnHyperlinkClick", function(self, link, text, button)
-        -- Right-click is reserved for StackChat's layout menu.
-        if button ~= "LeftButton" or not SetItemRef then return end
-        if issecretvalue and (issecretvalue(link) or issecretvalue(text)) then return end
-        SetItemRef(link, text, button, self)
+    local playerLinkHovered
+    local function clearHover() playerLinkHovered = false end
+    frame:SetScript("OnHyperlinkEnter", function(_, link, text)
+        playerLinkHovered = isPlayerLink(link) and not (issecretvalue and issecretvalue(text))
     end)
+    frame:SetScript("OnHyperlinkLeave", clearHover)
+    frame:HookScript("OnHide", clearHover)
+    frame:SetScript("OnHyperlinkClick", function(self, link, text, button)
+        if not SetItemRef or (issecretvalue and (issecretvalue(link) or issecretvalue(text))) then return end
+        if button == "LeftButton" or (button == "RightButton" and isPlayerLink(link)) then
+            SetItemRef(link, text, button, self)
+        end
+    end)
+    return function() return SetItemRef and playerLinkHovered end
 end
 local function closeInput(input)
     input:Hide()
@@ -203,7 +219,7 @@ function addon.RegisterChatInputBindings(options)
         if whisper and type(sendTellWithMessage) == "function" then
             -- Group Finder and other player menus call SendTell, which delegates here.
             -- Bypass stock edit-box activation while the stock chat is hidden.
-            ChatFrameUtil.SendTellWithMessage = function(name, message, ...)
+            ChatFrameUtil.SendTellWithMessage = function(name, message, chatFrame, ...)
                 local destination = whisper.destination
                 if options.hideStockChat and destination.isAvailable()
                     and not (issecretvalue and (issecretvalue(name) or issecretvalue(message)))
@@ -212,7 +228,9 @@ function addon.RegisterChatInputBindings(options)
                     openInput(destination, draft, #draft)
                     return
                 end
-                return sendTellWithMessage(name, message, ...)
+                -- A StackChat menu owner has no stock edit box to activate.
+                if chatLinkFrames[chatFrame] then chatFrame = nil end
+                return sendTellWithMessage(name, message, chatFrame, ...)
             end
         end
     end

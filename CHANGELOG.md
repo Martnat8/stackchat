@@ -7,6 +7,8 @@
 - Make `/w` switch to Whispers and the Reply binding and `/r` address the last incoming whisper.
 - Document which chat types and channels StackChat displays.
 - Open player whispers started from Group Finder and other Blizzard menus in StackChat when stock chat is hidden.
+- Right-click character and Battle.net names in chat and notifications to open Blizzard’s player menu.
+- Show player names in brackets and color character names by class when class information is available.
 
 ## [0.1.0b1]
 

@@ -382,7 +382,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
     messages:EnableMouse(true)
     messages:SetPropagateMouseClicks(true) -- Preserve window dragging and its context menu.
     messages:EnableMouseWheel(true)
-    addon.EnableChatLinks(messages)
+    local isPlayerLinkHovered = addon.EnableChatLinks(messages)
 
     grip = CreateFrame("Button", nil, window)
     grip:SetSize(16, 16)
@@ -422,7 +422,8 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
 
     local function onMouseUp(self, button)
         if button == "RightButton" then
-            openMenu(self)
+            -- Message clicks propagate so the window can still drag and open its layout menu.
+            if self ~= window or not isPlayerLinkHovered() then openMenu(self) end
         elseif button == "LeftButton" then
             stopOwnedDrag(self)
         end
@@ -480,6 +481,35 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
     applyFontSize()
 
     local history = {}
+    local function formatSender(entry, label)
+        local sender, chatType = entry.sender, entry.chatType
+        if not channel.sendType or (issecretvalue and issecretvalue(sender))
+            or chatType:match("^MONSTER_") then return label, false end
+
+        local battleNet = chatType == "BN_WHISPER" or chatType == "BN_WHISPER_INFORM"
+        local guid = entry.guid
+        if not battleNet and GetPlayerInfoByGUID and RAID_CLASS_COLORS
+            and not (issecretvalue and issecretvalue(guid)) and type(guid) == "string" and guid:match("^Player%-") then
+            local _, class = GetPlayerInfoByGUID(guid)
+            local color = class and RAID_CLASS_COLORS[class]
+            if color then label = color:WrapTextInColorCode(label) end
+        end
+        label = "[" .. label .. "]"
+        if sender:find("[:|]") then return label, true end
+
+        local lineID = entry.lineID
+        if (issecretvalue and issecretvalue(lineID)) or not finiteNumber(lineID) or lineID <= 0 then lineID = nil end
+        if battleNet then
+            local accountID = entry.bnetAccountID
+            if GetBNPlayerLink and not (issecretvalue and issecretvalue(accountID))
+                and finiteNumber(accountID) and accountID > 0 then
+                return GetBNPlayerLink(sender, label, accountID, lineID, "BN_WHISPER", ""), true
+            end
+        elseif GetPlayerLink then
+            return GetPlayerLink(sender, label, lineID, lineID and chatType), true
+        end
+        return label, true
+    end
     local function formatMessage(entry)
         local chatType, text, sender = entry.chatType, entry.text, entry.sender
         local senderIsSecret = issecretvalue and issecretvalue(sender)
@@ -498,10 +528,12 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
             end
         elseif chatType == "TEXT_EMOTE" then
             -- Built-in emotes arrive already formatted, with the actor embedded in the text.
-            if shortSender and not (issecretvalue and issecretvalue(text)) then
+            if hasSender and not senderIsSecret and not (issecretvalue and issecretvalue(text)) then
                 local first, last = text:find(sender, 1, true)
                 if first then
-                    text = text:sub(1, first - 1) .. shortSender .. text:sub(last + 1)
+                    local name = shortSender or sender
+                    if not text:find("|H", 1, true) then name = formatSender(entry, name) end
+                    text = text:sub(1, first - 1) .. name .. text:sub(last + 1)
                 end
             end
         elseif chatType == "BN_INLINE_TOAST_ALERT" then
@@ -517,7 +549,8 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
         elseif chatType == "BN_INLINE_TOAST_BROADCAST_INFORM" then
             text = BN_INLINE_TOAST_BROADCAST_INFORM or text
         elseif hasSender and chatType ~= "SYSTEM" and chatType ~= "BN_WHISPER_PLAYER_OFFLINE" then
-            local name = shortSender or sender
+            local name, isPlayer = formatSender(entry, shortSender or sender)
+            local separator = isPlayer and " " or ": "
             if chatType == "EMOTE" then
                 text = name .. " " .. text
             elseif chatType == "SAY" or chatType == "MONSTER_SAY" then
@@ -525,9 +558,9 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
             elseif chatType == "YELL" or chatType == "MONSTER_YELL" then
                 text = name .. " yells: " .. text
             elseif chatType == "WHISPER_INFORM" or chatType == "BN_WHISPER_INFORM" then
-                text = "To " .. name .. ": " .. text
+                text = "To " .. name .. separator .. text
             else
-                text = name .. ": " .. text
+                text = name .. separator .. text
             end
         end
 
@@ -752,7 +785,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
         for _, event in ipairs(channel.membershipEvents) do window:RegisterEvent(event) end
     end
 
-    window:SetScript("OnEvent", function(_, event, text, sender, _, _, _, _, zoneChannelID, channelIndex, _, _, _, _, bnetAccountID)
+    window:SetScript("OnEvent", function(_, event, text, sender, _, _, _, _, zoneChannelID, channelIndex, _, _, lineID, guid, bnetAccountID)
         local chatType = channel.events[event]
         if not chatType then
             if channel.membershipEvents then refreshAvailability() end
@@ -771,7 +804,8 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
         end
         -- Loot notifications already include the recipient in the event text.
         if channel.preformatted then sender = nil end
-        local entry = { chatType = chatType, text = text, sender = sender, colorType = colorType }
+        local entry = { chatType = chatType, text = text, sender = sender, colorType = colorType,
+            lineID = lineID, guid = guid, bnetAccountID = bnetAccountID }
         if #history == HISTORY_LIMIT then table.remove(history, 1) end
         history[#history + 1] = entry
         messages:AddMessage(formatMessage(entry))

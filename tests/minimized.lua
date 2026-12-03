@@ -343,7 +343,7 @@ channel(general, 'G1', 1); channel(general, 'G2', 1); channel(trade, 'T1', 2); t
 local sharedBg = containerBackground(toast.parent)
 assert(header.parent == toast.parent and #toast.parts == 1, 'Shared notifications and header use one backdrop')
 local function highlighted() local _, _, b = sharedTitle:GetTextColor(); return b == .65 end
-assert(toast.shown and toastText.text == 'Sender: G1' and sharedBg.alpha == 0 and highlighted())
+assert(toast.shown and toastText.text == '[Sender] G1' and sharedBg.alpha == 0 and highlighted())
 assert(toast.parent.h == 30, 'a short toast should take one line plus padding')
 local function toastOffset() return toast.parent.points.TOPLEFT[4] end
 assert(toastOffset() > headerOffset(), 'Below left: toast above Shared')
@@ -360,11 +360,11 @@ for _, corner in ipairs({'ABOVELEFT', 'ABOVERIGHT', 'BELOWRIGHT', 'BELOWLEFT'}) 
     local below = corner:sub(1, 5) == 'BELOW'
     assert(sharedBg.points.TOPLEFT[1] == (below and toast.parent or header))
     assert(sharedBg.points.BOTTOMRIGHT[1] == (below and header or toast.parent))
-    assert(toastText.text == 'Sender: G1', 'repositioning must not interrupt the active toast')
+    assert(toastText.text == '[Sender] G1', 'repositioning must not interrupt the active toast')
 end
-advanceToast(toast, .25); assert(toastText.text == 'Sender: G2' and math.abs(toast.alpha - 5/6) < .00001)
+advanceToast(toast, .25); assert(toastText.text == '[Sender] G2' and math.abs(toast.alpha - 5/6) < .00001)
 assert(sharedBg.alpha == toast.alpha * .2, 'the header backdrop must fade in alongside the notification')
-advanceToast(toast, .25); assert(toastText.text == 'Sender: T1' and toast.alpha == 1 and sharedBg.alpha == .2 and highlighted())
+advanceToast(toast, .25); assert(toastText.text == '[Sender] T1' and toast.alpha == 1 and sharedBg.alpha == .2 and highlighted())
 advanceToast(toast, 1); assert(toast.alpha == .5 and sharedBg.alpha == .1 and highlighted())
 advanceToast(toast, 1); tick(); assert(not toast.shown and sharedBg.alpha == 0 and not highlighted())
 assert(dropdown:IsVisible() and sharedTitle:IsVisible(), 'fade-out must not hide the Shared controls')
@@ -408,14 +408,14 @@ assert(#generalHistory.messages == 2)
 channel(general, 'active', 1); channel(general, 'queued', 1); channel(trade, 'unrelated', 2)
 pickChat('General')
 assert(db.generalChat.state == 'docked' and general.shown and placementOf(general) == originalRow and gb:IsVisible())
-assert(toastText.text == 'Sender: unrelated' and highlighted())
+assert(toastText.text == '[Sender] unrelated' and highlighted())
 listChats('System Messages, Loot, Trade')
 tradeMode.none('none')
 channel(trade, 'unread', 2); assert(not toast.shown and sharedBg.alpha == 0 and not highlighted())
 pickChat('Trade', true, true)
 assert(db.tradeSettings.hiddenMessageMode == 'notification' and sharedBg.alpha == 0)
 channel(trade, 'shown after enabling', 2); channel(trade, 'queued after enabling', 2)
-assert(toast:IsVisible() and toastText.text == 'Sender: shown after enabling')
+assert(toast:IsVisible() and toastText.text == '[Sender] shown after enabling')
 pickChat('Trade', true)
 assert(db.tradeSettings.hiddenMessageMode == 'none' and not toast.shown and sharedBg.alpha == 0)
 tradeMode.window('window')
@@ -479,7 +479,7 @@ assert(floating.shown and gb:IsVisible() and titleHandle:IsVisible() and general
 listChats('System Messages, Loot')
 local localOffset = offset(localChat)
 channel(general, 'floating toast', 1); tick()
-assert(floatingToast:IsVisible() and floatingToast.parts[1].text == 'Sender: floating toast' and not toast.shown)
+assert(floatingToast:IsVisible() and floatingToast.parts[1].text == '[Sender] floating toast' and not toast.shown)
 assert(generalBg.alpha == 0 and generalBg.points.BOTTOMRIGHT[1] == floatingToast and generalBg.points.BOTTOMRIGHT[4] == -26)
 gb:fire('OnUpdate', .15); assert(generalBg.alpha == .1 and floatingToast.alpha == .5)
 assert(floatingToast.w == 260 and floatingToast.h == 30 and floatingToast.points.BOTTOMLEFT[1] == chatHost)
@@ -526,7 +526,7 @@ assert(not gb:IsVisible() and not titleHandle:IsVisible() and not generalHistory
 assert(input:IsVisible() and input:GetText() == 'floating draft' and input:GetCursorPosition() == 3)
 listChats('System Messages, Loot, General')
 channel(general, 'minimized again', 1)
-assert(toast.shown and toastText.text == 'Sender: minimized again' and not floating.shown)
+assert(toast.shown and toastText.text == '[Sender] minimized again' and not floating.shown)
 pickChat('General')
 assert(db.generalChat.state == 'floating' and placementOf(general) == floating and generalHistory:IsVisible() and not toast.shown)
 assert(floating:GetWidth() == 260 and floating:GetHeight() == 180 and floating:GetLeft() == 590 and floating:GetTop() == 814)
@@ -546,7 +546,7 @@ generalMode.notification('notification')
 click(gb); tick()
 channel(general, 'docked toast', 1); tick()
 assert(not general.shown and floatingToast:IsVisible() and floatingToast.parent == chatHost and placementOf(general) == originalRow)
-assert(floatingToast.parts[1].text == 'Sender: docked toast' and floatingToast.h == 30 and not toast.shown)
+assert(floatingToast.parts[1].text == '[Sender] docked toast' and floatingToast.h == 30 and not toast.shown)
 assert(generalBg.points.BOTTOMRIGHT[1] == floatingToast and generalBg.points.BOTTOMRIGHT[4] == -26)
 gb:fire('OnUpdate', 12); tick(); assert(not floatingToast.shown)
 contextAction(gb, 'Undock'); tick()
@@ -623,7 +623,7 @@ local function frame(delta, incoming)
     advanceToast(timingToast, delta, incoming and function() channel(timingChat, incoming, 1) end)
 end
 local function displaying(message, alpha)
-    local expected = 'Sender: ' .. message
+    local expected = '[Sender] ' .. message
     assert(timingToast:IsShown() and timingToast.parts[1]:GetText() == expected, 'expected toast: ' .. expected)
     assert(math.abs(timingToast:GetAlpha() - (alpha or 1)) < .00001, 'unexpected opacity for ' .. expected)
 end
@@ -917,7 +917,7 @@ do
     assert(sent[#sent][1] == draft and sent[#sent][2] == 'SAY' and not composer:HasFocus())
 
     incoming()
-    assert(history.messages[1] == 'Other Player says: Selling ' .. itemLink)
+    assert(history.messages[1] == '[Other Player] says: Selling ' .. itemLink)
     assert(history.mouseWheel == true and history.propagatesClicks == true)
     local scroll = 0
     function history:ScrollUp() scroll = scroll + 1 end
@@ -949,6 +949,105 @@ do
     clickLink(sharedToast); assert(tooltip[4] == sharedToast)
 
     ChatFrameUtil, ChatEdit_InsertLink, SetItemRef = nil, nil, nil
+end
+
+-- Native player menus take priority over StackChat's layout menu on sender links.
+do
+    local oldPlayerLink, oldBNPlayerLink, oldItemRef = GetPlayerLink, GetBNPlayerLink, SetItemRef
+    local oldUtil, oldSecret = ChatFrameUtil, issecretvalue
+    local oldPlayerInfo, oldColors = GetPlayerInfoByGUID, RAID_CLASS_COLORS
+    function GetPlayerInfoByGUID(guid)
+        assert(guid == 'Player-1-ABCD' or guid == 'Player-1-FFFF')
+        if guid == 'Player-1-ABCD' then return 'Mage', 'MAGE' end
+    end
+    RAID_CLASS_COLORS = { MAGE = { WrapTextInColorCode = function(_, name) return '|cff3fc7eb' .. name .. '|r' end } }
+    local nativeClick, nativeTell
+    local function link(payload, label) return '|H' .. payload .. '|h' .. label .. '|h' end
+    function GetPlayerLink(name, label, lineID, chatType)
+        local payload = 'player:' .. name
+        if lineID then payload = payload .. ':' .. lineID .. ':' .. chatType .. ':' end
+        return link(payload, label)
+    end
+    function GetBNPlayerLink(name, label, accountID, lineID, chatType, target)
+        return link('BNplayer:' .. name .. ':' .. accountID .. ':' .. (lineID or 0) .. ':' .. chatType .. ':' .. target, label)
+    end
+    function SetItemRef(payload, text, button, frame) nativeClick = {payload, text, button, frame} end
+    ChatFrameUtil = { SendTellWithMessage = function(...) nativeTell = {...} end }
+    initialize({global = {hideStockChat = false}, settings = {showLastNames = false}})
+    local localWindow, whispers, sharedToast
+    for _, f in ipairs(frames) do
+        if f.events.CHAT_MSG_SAY then localWindow = f end
+        if f.events.CHAT_MSG_WHISPER then whispers = f end
+        if f.scripts.OnUpdate and f.hyperlinks then sharedToast = f end
+    end
+    local history = child(localWindow, 'ScrollingMessageFrame')
+    local payload = 'player:Other Player-Realm:17:SAY:'
+    local playerLink = link(payload, '[|cff3fc7ebOther|r]')
+    local function incoming()
+        localWindow:fire('OnEvent', 'CHAT_MSG_SAY', 'hello', 'Other Player-Realm', nil, nil, nil, nil,
+            nil, nil, nil, nil, 17, 'Player-1-ABCD')
+    end
+    incoming()
+    assert(history.messages[1] == playerLink .. ' says: hello', 'class color and shortening must only affect the link label')
+    history:fire('OnHyperlinkEnter', payload, playerLink)
+    menu = nil
+    localWindow:fire('OnMouseUp', 'RightButton')
+    history:fire('OnHyperlinkClick', payload, playerLink, 'RightButton')
+    assert(not menu and nativeClick[1] == payload and nativeClick[3] == 'RightButton' and nativeClick[4] == history,
+        'the layout menu must not compete with the native player menu')
+    ChatFrameUtil.SendTellWithMessage('Other Player-Realm', '', history)
+    assert(nativeTell[1] == 'Other Player-Realm' and nativeTell[3] == nil,
+        'stock whisper actions must not use the StackChat menu owner as an edit box')
+    history:fire('OnHyperlinkLeave')
+    localWindow:fire('OnMouseUp', 'RightButton')
+    assert(menu and menuLabels(menu) == 'Unlock, ---, Minimize, Undock', 'ordinary right-click should still open the layout menu')
+    menu = nil
+
+    localWindow:fire('OnEvent', 'CHAT_MSG_MONSTER_SAY', 'growl', 'Angry Wolf')
+    assert(history.messages[2] == 'Angry Wolf says: growl')
+    localWindow:fire('OnEvent', 'CHAT_MSG_TEXT_EMOTE', 'Other Player-Realm waves.', 'Other Player-Realm')
+    assert(history.messages[3] == link('player:Other Player-Realm', '[Other]') .. ' waves.')
+    issecretvalue = function(value) return value == 'Restricted Player' or value == 'player:Restricted' end
+    localWindow:fire('OnEvent', 'CHAT_MSG_SAY', 'private', 'Restricted Player')
+    assert(history.messages[4] == 'Restricted Player says: private')
+    nativeClick = nil
+    history:fire('OnHyperlinkClick', 'player:Restricted', 'Restricted Player', 'RightButton')
+    assert(not nativeClick, 'restricted links must not be forwarded')
+    issecretvalue = oldSecret
+
+    StackChatDB.settings.showLastNames = true
+    incoming()
+    assert(history.messages[5] == link(payload, '[|cff3fc7ebOther Player-Realm|r]') .. ' says: hello')
+    localWindow:fire('OnEvent', 'CHAT_MSG_SAY', 'unknown class', 'New Player', nil, nil, nil, nil,
+        nil, nil, nil, nil, nil, 'Player-1-FFFF')
+    assert(history.messages[6] == link('player:New Player', '[New Player]') .. ' says: unknown class')
+    StackChatDB.settings.showLastNames = false
+
+    local bnPayload = 'BNplayer:Real Friend:42:19:BN_WHISPER:'
+    local bnHistory = child(whispers, 'ScrollingMessageFrame')
+    whispers:fire('OnEvent', 'CHAT_MSG_BN_WHISPER', 'hi', 'Real Friend', nil, nil, nil, nil, nil, nil, nil, nil, 19, nil, 42)
+    assert(bnHistory.messages[1] == link(bnPayload, '[Real Friend]') .. ' hi')
+    bnHistory:fire('OnHyperlinkClick', bnPayload, link(bnPayload, '[Real Friend]'), 'RightButton')
+    assert(nativeClick[1] == bnPayload and nativeClick[4] == bnHistory)
+    whispers:fire('OnEvent', 'CHAT_MSG_BN_WHISPER', 'hi', 'No Account')
+    assert(bnHistory.messages[2] == '[No Account] hi', 'never treat an unresolved Battle.net sender as a character')
+
+    click(chatButton(localWindow)); incoming()
+    local toast
+    for _, f in ipairs(frames) do
+        if f.parent == localWindow.parent and f.hyperlinks then toast = f end
+    end
+    assert(toast:IsVisible() and toast.parts[1]:GetText() == playerLink .. ' says: hello')
+    toast:fire('OnHyperlinkClick', payload, playerLink, 'RightButton')
+    assert(nativeClick[4] == toast)
+    contextAction(chatButton(localWindow), 'Minimize'); incoming()
+    assert(sharedToast:IsVisible() and sharedToast.parts[1]:GetText() == playerLink .. ' says: hello')
+    sharedToast:fire('OnHyperlinkClick', payload, playerLink, 'RightButton')
+    assert(nativeClick[4] == sharedToast)
+
+    GetPlayerLink, GetBNPlayerLink, SetItemRef = oldPlayerLink, oldBNPlayerLink, oldItemRef
+    ChatFrameUtil, issecretvalue = oldUtil, oldSecret
+    GetPlayerInfoByGUID, RAID_CLASS_COLORS = oldPlayerInfo, oldColors
 end
 -- Docked notification previews must not exceed the corresponding expanded history.
 do
@@ -1060,12 +1159,12 @@ do
     ChatTypeInfo.BN_WHISPER = {r = 0, g = 1, b = 1}
     ChatTypeInfo.BN_WHISPER_INFORM = {r = 0, g = .8, b = 1}
     emit('CHAT_MSG_WHISPER', 'hello', 'Friend-Realm')
-    assert(history.messages[1] == 'Friend-Realm: hello' and history.messageColor[2] == .5)
+    assert(history.messages[1] == '[Friend-Realm] hello' and history.messageColor[2] == .5)
     composer:SetText('hello back'); composer:fire('OnEnterPressed')
     assert(sent[#sent][1] == 'hello back' and sent[#sent][2] == 'WHISPER' and sent[#sent][4] == 'Friend-Realm')
     assert(not composer:IsShown())
     emit('CHAT_MSG_WHISPER_INFORM', 'outgoing', 'Other-Realm')
-    assert(history.messages[2] == 'To Other-Realm: outgoing' and history.messageColor[2] == .4)
+    assert(history.messages[2] == 'To [Other-Realm] outgoing' and history.messageColor[2] == .4)
     openChat:fire('OnClick', 'LeftButton'); composer:SetText('follow up'); composer:fire('OnEnterPressed')
     assert(sent[#sent][4] == 'Other-Realm', 'outgoing whispers must update the conversation target')
     openChat:fire('OnClick', 'RightButton')
@@ -1078,11 +1177,11 @@ do
     composer:fire('OnEscapePressed')
 
     emit('CHAT_MSG_BN_WHISPER', 'BN hello', 'Real Friend', 42)
-    assert(history.messages[3] == 'Real Friend: BN hello' and history.messageColor[1] == 0)
+    assert(history.messages[3] == '[Real Friend] BN hello' and history.messageColor[1] == 0)
     openChat:fire('OnClick', 'LeftButton'); composer:SetText('BN reply'); composer:fire('OnEnterPressed')
     assert(bnSent[1][1] == 42 and bnSent[1][2] == 'BN reply')
     emit('CHAT_MSG_BN_WHISPER_INFORM', 'BN outgoing', 'Another Friend', 43)
-    assert(history.messages[4] == 'To Another Friend: BN outgoing' and history.messageColor[2] == .8)
+    assert(history.messages[4] == 'To [Another Friend] BN outgoing' and history.messageColor[2] == .8)
     openChat:fire('OnClick', 'LeftButton'); composer:SetText('BN follow up'); composer:fire('OnEnterPressed')
     assert(bnSent[2][1] == 43 and bnSent[2][2] == 'BN follow up')
     assert(#systemHistory.messages == 0, 'whispers must not be duplicated in System Messages')
@@ -1149,7 +1248,7 @@ do
     contextAction(chatButton(whispers), 'Minimize'); tick()
     emit('CHAT_MSG_WHISPER', 'shared whisper', 'Friend-Realm'); tick()
     assert(whisperDB.whisperChat.state == 'minimized' and sharedToast:IsVisible())
-    assert(sharedToast.parts[1]:GetText() == 'Friend-Realm: shared whisper')
+    assert(sharedToast.parts[1]:GetText() == '[Friend-Realm] shared whisper')
     openChat:fire('OnClick', 'RightButton')
     localComposer:SetText('/w'); localComposer:fire('OnEnterPressed')
     assert(sharedComposer:HasFocus() and sharedComposer:GetText() == '' and not composer:IsVisible(),
