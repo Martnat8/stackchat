@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.0b4] - 2026-12-06
+
 - Open whispers in separate chats by default, restore their per-character windows on reload, and minimize them after 60 minutes hidden without new whispers. Turn this off in StackChat settings to keep one Whispers chat.
 - Save configurable scrollback for each chat, enabled by default for Guild, Party, Loot, and Whispers. Guild history is shared within the same guild; other histories are per-character. Restore history on first view and mark session boundaries.
 
