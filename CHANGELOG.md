@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.0b3] - 2026-12-06
+
 - Shift-click a character name to see their name, level, class, guild in angle brackets, and location in the originating chat.
 
 ## [0.1.0b2] - 2026-12-03
