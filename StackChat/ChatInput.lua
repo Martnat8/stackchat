@@ -28,7 +28,74 @@ local function isPlayerLink(link)
             or link:match("^playerCommunity:") or link:match("^BNplayerCommunity:")) ~= nil
 end
 
-function addon.EnableChatLinks(frame)
+local pendingWho, whoEvents
+local function publicString(value)
+    return not (issecretvalue and issecretvalue(value)) and type(value) == "string" and value ~= ""
+end
+
+local function whoKey(name)
+    local character, realm = name:match("^(.-)%-(.+)$")
+    realm = realm or (GetNormalizedRealmName and GetNormalizedRealmName()) or ""
+    return (character or name):lower() .. "-" .. realm:gsub("%s", ""):lower()
+end
+
+local function finishWho(request)
+    if pendingWho ~= request then return false end
+    pendingWho = nil
+    whoEvents:UnregisterEvent("WHO_LIST_UPDATE")
+    C_FriendList.SetWhoToUi(false)
+    return true
+end
+
+local function lookupPlayer(name, printSystem)
+    if pendingWho then
+        printSystem("A player lookup is already in progress.")
+        return
+    end
+    local friends = C_FriendList
+    if not (friends and friends.SendWho and friends.SetWhoToUi and friends.GetNumWhoResults and friends.GetWhoInfo) then
+        printSystem("Player lookup is unavailable.")
+        return
+    end
+    if not whoEvents then
+        whoEvents = CreateFrame("Frame")
+        whoEvents:SetScript("OnEvent", function()
+            local request = pendingWho
+            if not request then return end
+            for index = 1, C_FriendList.GetNumWhoResults() do
+                local info = C_FriendList.GetWhoInfo(index)
+                if info and publicString(info.fullName) and whoKey(info.fullName) == request.key then
+                    finishWho(request)
+                    local level = info.level
+                    local levelText = not (issecretvalue and issecretvalue(level)) and type(level) == "number" and tostring(level) or "Unknown"
+                    local name = info.fullName:match("^(.-)%-.+$") or info.fullName
+                    if publicString(info.fullGuildName) then name = name .. " <" .. info.fullGuildName .. ">" end
+                    request.printSystem(name)
+                    request.printSystem("Level " .. levelText .. " " .. (publicString(info.classStr) and info.classStr or "(unknown class)"))
+                    request.printSystem(publicString(info.area) and info.area or "Unknown location")
+                    return
+                end
+            end
+        end)
+    end
+    local request = { key = whoKey(name), printSystem = printSystem }
+    pendingWho = request
+    whoEvents:RegisterEvent("WHO_LIST_UPDATE")
+    -- Request structured results even for a single match, rather than a stock chat line.
+    friends.SetWhoToUi(true)
+    local convert = C_NameUtil and C_NameUtil.ReplaceSurnameSeparatorWithLinkSeparator
+    local filter = (WHO_TAG_EXACT or 'n-') .. (convert and convert(name) or ('"' .. name .. '"'))
+    local origin = Enum and Enum.SocialWhoOrigin and Enum.SocialWhoOrigin.Item
+    local sent = pcall(friends.SendWho, filter, origin)
+    if not sent then
+        if finishWho(request) then printSystem("Could not look up " .. name .. ".") end
+        return
+    end
+    C_Timer.After(8, function()
+        if finishWho(request) then printSystem("No Who result for " .. name .. ".") end
+    end)
+end
+function addon.EnableChatLinks(frame, getSystemOutput)
     chatLinkFrames[frame] = true
     frame:SetHyperlinksEnabled(true)
     local playerLinkHovered
@@ -39,7 +106,15 @@ function addon.EnableChatLinks(frame)
     frame:SetScript("OnHyperlinkLeave", clearHover)
     frame:HookScript("OnHide", clearHover)
     frame:SetScript("OnHyperlinkClick", function(self, link, text, button)
-        if not SetItemRef or (issecretvalue and (issecretvalue(link) or issecretvalue(text))) then return end
+        if issecretvalue and (issecretvalue(link) or issecretvalue(text)) then return end
+        if button == "LeftButton" and getSystemOutput and IsShiftKeyDown and IsShiftKeyDown() and type(link) == "string" then
+            local name = link:match("^player:([^:]+)") or link:match("^playerCommunity:([^:]+)")
+            if name and not name:find('["|%c]') then
+                local output = getSystemOutput()
+                if output then lookupPlayer(name, output); return end
+            end
+        end
+        if not SetItemRef then return end
         if button == "LeftButton" or (button == "RightButton" and isPlayerLink(link)) then
             SetItemRef(link, text, button, self)
         end

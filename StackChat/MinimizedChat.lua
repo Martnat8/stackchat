@@ -17,7 +17,6 @@ function addon.CreateMinimizedChat(stack, global, padding)
     text:SetJustifyH("LEFT")
     text:SetJustifyV("TOP")
     text:SetNonSpaceWrap(true)
-    addon.EnableChatLinks(toast)
     toast:Hide()
 
     -- Measure wrapped text separately so the animated display height never limits the measurement.
@@ -114,6 +113,7 @@ function addon.CreateMinimizedChat(stack, global, padding)
     local titleR, titleG, titleB = title:GetTextColor()
     local queue, first, last = {}, 1, 0
     local current, shownAt, fadeInAt, fadeStart
+    addon.EnableChatLinks(toast, function() return current and current.owner.printSystem end)
     local lastArrival, recentGap, olderGap, arrivalInterval
     local function setOpacity(alpha)
         toast:SetAlpha(alpha)

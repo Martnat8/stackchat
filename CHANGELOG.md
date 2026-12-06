@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Shift-click a character name to see their name, level, class, guild in angle brackets, and location in the originating chat.
+
 ## [0.1.0b2] - 2026-12-03
 
 - Rename BetterChat to StackChat, including its settings, addon folder, and saved-variable name.

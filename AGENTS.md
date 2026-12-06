@@ -19,6 +19,7 @@
 ## Changelog and versioning
 
 - Every commit, including docs, tests, tooling, and releases, must update `CHANGELOG.md`. Add a concise bullet under `[Unreleased]` and stage the changelog with the changes. Preserve published history. CI checks each commit, and the optional hook checks the staged changelog.
+- Leave changes under `docs/**` out of `CHANGELOG.md` unless the user explicitly asks to include them. If a docs-only change is blocked by the changelog check, ask how to proceed rather than adding a placeholder entry.
 - `VERSION` is the source of truth. Bump `MAJOR.MINOR.PATCH`: patch for fixes, minor for backward-compatible features, major for breaking changes; reset lower components. Pre-releases append `bN` (e.g. `0.1.0b1`); start at `b0` for each new production target and increase monotonically. Never reuse, overwrite, move, or delete published versions, tags, or assets.
 - Leave `VERSION`, `StackChat/StackChat.toc`, and the version header in `README.md` unchanged in PRs. Only the repository owner cuts releases after contributions are merged.
 - The release helper is `node scripts/release.mjs <prod|dev> [patch|minor|major]`, defaulting to patch. From production, bump the requested component and append `b0` for `dev` only. From a pre-release, `dev` increments `N` and `prod` removes the suffix; a valid bump argument is then ignored.

@@ -1045,6 +1045,56 @@ do
     sharedToast:fire('OnHyperlinkClick', payload, playerLink, 'RightButton')
     assert(nativeClick[4] == sharedToast)
 
+    local oldFriends, oldTimer, oldShift, oldSystem = C_FriendList, C_Timer, IsShiftKeyDown, ChatTypeInfo.SYSTEM
+    local oldNameUtil, oldWhoTag = C_NameUtil, WHO_TAG_EXACT
+    local filter, whoToUI, timer, results, queries = nil, nil, nil, {}, 0
+    WHO_TAG_EXACT = 'n-'
+    C_NameUtil = { ReplaceSurnameSeparatorWithLinkSeparator = function(name)
+        assert(name == 'Other Player-Realm', 'the lookup must use the full name, not the shortened label')
+        return 'Other_Player-Realm'
+    end }
+    ChatTypeInfo.SYSTEM = {r = .9, g = .8, b = .7}
+    C_Timer = { After = function(_, callback) timer = callback end }
+    C_FriendList = {
+        SetWhoToUi = function(value) whoToUI = value end,
+        SendWho = function(query) filter = query; queries = queries + 1; assert(whoToUI) end,
+        GetNumWhoResults = function() return #results end,
+        GetWhoInfo = function(i) return results[i] end,
+    }
+    local shifted = true
+    IsShiftKeyDown = function() return shifted end
+    nativeClick = nil
+    local before = #history.messages
+    history:fire('OnHyperlinkClick', payload, playerLink, 'LeftButton')
+    assert(not nativeClick and queries == 1 and filter == 'n-Other_Player-Realm')
+    local lookup
+    for _, f in ipairs(frames) do if f.events.WHO_LIST_UPDATE then lookup = f end end
+    assert(lookup and whoToUI)
+    results = {{fullName = 'Other Player-WrongRealm'}}
+    lookup:fire('OnEvent', 'WHO_LIST_UPDATE')
+    assert(#history.messages == before and whoToUI, 'ignore unrelated Who results')
+    results[2] = {fullName = 'Other Player-Realm', level = 60, classStr = 'Mage', fullGuildName = 'The Guild', area = 'Stormwind City'}
+    lookup:fire('OnEvent', 'WHO_LIST_UPDATE')
+    assert(#history.messages == before + 3 and history.messages[before + 1] == 'Other Player <The Guild>')
+    assert(history.messages[before + 2] == 'Level 60 Mage' and history.messages[before + 3] == 'Stormwind City')
+    local red, green, blue = unpack(history.messageColor)
+    assert(red == .9 and green == .8 and blue == .7 and #bnHistory.messages == 2)
+    assert(not whoToUI and not lookup.events.WHO_LIST_UPDATE)
+    timer()
+    assert(#history.messages == before + 3, 'a finished lookup must not time out')
+
+    sharedToast:fire('OnHyperlinkClick', payload, playerLink, 'LeftButton')
+    lookup:fire('OnEvent', 'WHO_LIST_UPDATE')
+    assert(queries == 2 and #history.messages == before + 6, 'Shared toast results go to the originating chat')
+    toast:fire('OnHyperlinkClick', payload, playerLink, 'LeftButton')
+    timer()
+    assert(queries == 3 and not whoToUI and history.messages[before + 7] == 'No Who result for Other Player-Realm.')
+    shifted = false
+    history:fire('OnHyperlinkClick', payload, playerLink, 'LeftButton')
+    assert(queries == 3 and nativeClick[1] == payload, 'ordinary clicks still use the native handler')
+    C_FriendList, C_Timer, IsShiftKeyDown, ChatTypeInfo.SYSTEM = oldFriends, oldTimer, oldShift, oldSystem
+    C_NameUtil, WHO_TAG_EXACT = oldNameUtil, oldWhoTag
+
     GetPlayerLink, GetBNPlayerLink, SetItemRef = oldPlayerLink, oldBNPlayerLink, oldItemRef
     ChatFrameUtil, issecretvalue = oldUtil, oldSecret
     GetPlayerInfoByGUID, RAID_CLASS_COLORS = oldPlayerInfo, oldColors

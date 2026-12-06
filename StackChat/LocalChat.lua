@@ -206,7 +206,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
         chatInput:HookScript("OnHide", updateTitleVisibility)
     end
     local toast = CreateFrame("Frame", nil, chatHost)
-    addon.EnableChatLinks(toast)
+    addon.EnableChatLinks(toast, function() return stackRow.printSystem end)
     toast:Hide()
 
     local background = chatHost:CreateTexture(nil, "BACKGROUND")
@@ -382,7 +382,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
     messages:EnableMouse(true)
     messages:SetPropagateMouseClicks(true) -- Preserve window dragging and its context menu.
     messages:EnableMouseWheel(true)
-    local isPlayerLinkHovered = addon.EnableChatLinks(messages)
+    local isPlayerLinkHovered = addon.EnableChatLinks(messages, function() return stackRow.printSystem end)
 
     grip = CreateFrame("Button", nil, window)
     grip:SetSize(16, 16)
@@ -567,6 +567,16 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
         local color = entry.colorType and ChatTypeInfo[entry.colorType] or ChatTypeInfo[chatType] or ChatTypeInfo.SYSTEM
         if color then return text, color.r, color.g, color.b end
         return text, 1, 1, 1
+    end
+
+    local function appendHistory(entry)
+        if #history == HISTORY_LIMIT then table.remove(history, 1) end
+        history[#history + 1] = entry
+        messages:AddMessage(formatMessage(entry))
+    end
+    function stackRow.printSystem(text)
+        appendHistory({ chatType = "SYSTEM", text = text })
+        messages:ScrollToBottom()
     end
 
     local previewFrame, previewElapsed, previewDuration, previewStartAlpha
@@ -806,9 +816,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
         if channel.preformatted then sender = nil end
         local entry = { chatType = chatType, text = text, sender = sender, colorType = colorType,
             lineID = lineID, guid = guid, bnetAccountID = bnetAccountID }
-        if #history == HISTORY_LIMIT then table.remove(history, 1) end
-        history[#history + 1] = entry
-        messages:AddMessage(formatMessage(entry))
+        appendHistory(entry)
         if state == "minimized" then
             if options.hiddenMessageMode ~= "none" then
                 -- A minimized chat uses Shared even in Window mode; it cannot open its own window.
