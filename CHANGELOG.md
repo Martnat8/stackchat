@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Add Raid, Instance, and session-only Officer chats; add minimized Encounter, Battleground Updates, and Progression feeds.
+- Add chat filters for NPC dialogue, built-in emotes, guild extras, and Battle.net notices; route delivery feedback without starting a new whisper conversation.
+- Pin joined channels and linked community streams independently of their numbered slots, manage channel notices, and opt in to voice transcripts.
 ## [0.1.0b4] - 2026-12-06
 
 - Open whispers in separate chats by default, restore their per-character windows on reload, and minimize them after 60 minutes hidden without new whispers. Turn this off in StackChat settings to keep one Whispers chat.

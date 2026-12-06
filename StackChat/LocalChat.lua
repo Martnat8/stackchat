@@ -117,8 +117,42 @@ local function sendWhisper(text, target, battleNet)
     return C_ChatInfo.SendChatMessage(text, "WHISPER", nil, target)
 end
 
+local function playerKey(target)
+    if not target then return end
+    local realm = GetNormalizedRealmName and GetNormalizedRealmName()
+    if realm and realm ~= "" and not target:find("-", 1, true) then target = target .. "-" .. realm end
+    return "player:" .. target:lower()
+end
+
+local function noticeContactKey(sender, accountID, battleNet)
+    local name = publicString(sender)
+    if not battleNet then return playerKey(name) end
+    if (not issecretvalue or not issecretvalue(accountID)) and type(accountID) == "number" and accountID > 0
+        and accountID < math.huge then
+        local key = battleNetScrollbackKey(accountID)
+        if key then return key end
+    end
+    if not name then return end
+    if name:match("^[^#]+#%d+$") then return "bn:" .. name:lower() end
+    if not (BNGetNumFriends and C_BattleNet and C_BattleNet.GetFriendAccountInfo) then return end
+    local match
+    for index = 1, BNGetNumFriends() do
+        local ok, info = pcall(C_BattleNet.GetFriendAccountInfo, index)
+        if ok and (not issecretvalue or not issecretvalue(info)) and type(info) == "table" then
+            local accountName = publicString(info.accountName)
+            if accountName and accountName:lower() == name:lower() then
+                if match then return end -- Real names need not be unique.
+                match = battleNetContactKey(info)
+                if not match then return end
+            end
+        end
+    end
+    return match
+end
+
 local function createWhisperChannel()
     local target, battleNet, lastIncomingSender
+    local seen = {}
     return {
         key = "whisperChat", settingsKey = "whisperSettings", title = "Whispers", sendType = "WHISPER",
         persistByDefault = true,
@@ -131,9 +165,12 @@ local function createWhisperChannel()
             end,
         },
         events = WHISPER_EVENTS,
+        knowsContact = function(key) return key and seen[key] end,
         onMessage = function(event, sender, bnetAccountID)
             local name
             target, battleNet, name = whisperRecipient(event, sender, bnetAccountID)
+            local key = noticeContactKey(sender, bnetAccountID, battleNet)
+            if target and key then seen[key] = true end
             -- Outgoing whispers change the conversation target, not who last whispered us.
             if event == "CHAT_MSG_WHISPER" or event == "CHAT_MSG_BN_WHISPER" then
                 lastIncomingSender = target and name
@@ -143,6 +180,25 @@ local function createWhisperChannel()
     }
 end
 
+local GUILD_EVENTS = { "PLAYER_GUILD_UPDATE", "GUILD_ROSTER_UPDATE", "INITIAL_CLUBS_LOADED", "CLUB_ADDED", "CLUB_REMOVED" }
+local GROUP_EVENTS = { "GROUP_ROSTER_UPDATE", "GROUP_JOINED", "GROUP_LEFT" }
+local MESSAGE_PREFIXES = { RAID_LEADER = "[Leader] ", INSTANCE_CHAT_LEADER = "[Leader] ", RAID_WARNING = "[Raid Warning] ",
+    RAID_BOSS_WHISPER = "[Personal] ", GUILD_DISCORD = "[Discord] ", GUILD_MOTD = "Guild message of the day: " }
+local function inHomeRaid()
+    return IsInRaid and IsInRaid(LE_PARTY_CATEGORY_HOME)
+end
+local function inInstanceGroup()
+    return LE_PARTY_CATEGORY_INSTANCE ~= nil and IsInGroup(LE_PARTY_CATEGORY_INSTANCE)
+end
+local function inBattleground()
+    if not IsInInstance then return false end
+    local _, kind = IsInInstance()
+    return kind == "pvp"
+end
+local function canUseOfficerChat()
+    return IsInGuild() and C_GuildInfo and C_GuildInfo.IsGuildOfficer and C_GuildInfo.IsGuildOfficer() == true
+end
+
 local CHANNELS = {
     {
         key = "localChat", settingsKey = "settings", title = "Local", sendType = "SAY",
@@ -150,8 +206,12 @@ local CHANNELS = {
             CHAT_MSG_SAY = "SAY", CHAT_MSG_YELL = "YELL",
             CHAT_MSG_EMOTE = "EMOTE", CHAT_MSG_TEXT_EMOTE = "TEXT_EMOTE",
             CHAT_MSG_MONSTER_SAY = "MONSTER_SAY", CHAT_MSG_MONSTER_YELL = "MONSTER_YELL",
-            CHAT_MSG_MONSTER_EMOTE = "MONSTER_EMOTE",
+            CHAT_MSG_MONSTER_EMOTE = "MONSTER_EMOTE", CHAT_MSG_MONSTER_WHISPER = "MONSTER_WHISPER",
+            CHAT_MSG_MONSTER_PARTY = "MONSTER_PARTY",
         },
+        filters = { { "builtInEmotes", "Show built-in text emotes", true }, { "npcDialogue", "Show NPC dialogue", true } },
+        eventFilters = { TEXT_EMOTE = "builtInEmotes", MONSTER_SAY = "npcDialogue", MONSTER_YELL = "npcDialogue",
+            MONSTER_EMOTE = "npcDialogue", MONSTER_WHISPER = "npcDialogue", MONSTER_PARTY = "npcDialogue" },
         commands = { ["/say"] = "/say ", ["/yell"] = "/yell " },
     },
     {
@@ -159,7 +219,11 @@ local CHANNELS = {
         persistByDefault = true, guildHistory = true,
         isAvailable = IsInGuild,
         membershipEvents = { "PLAYER_GUILD_UPDATE", "GUILD_ROSTER_UPDATE", "INITIAL_CLUBS_LOADED", "CLUB_ADDED", "CLUB_REMOVED" },
-        events = { CHAT_MSG_GUILD = "GUILD" },
+        events = { CHAT_MSG_GUILD = "GUILD", CHAT_MSG_GUILD_DISCORD = "GUILD_DISCORD", GUILD_MOTD = "GUILD_MOTD",
+            CHAT_MSG_GUILD_ACHIEVEMENT = "GUILD_ACHIEVEMENT", CHAT_MSG_GUILD_ITEM_LOOTED = "GUILD_ITEM_LOOTED" },
+        filters = { { "guildDiscord", "Show linked Discord messages" }, { "guildAchievements", "Show guild achievements" },
+            { "guildLoot", "Show guild loot announcements" } },
+        eventFilters = { GUILD_DISCORD = "guildDiscord", GUILD_ACHIEVEMENT = "guildAchievements", GUILD_ITEM_LOOTED = "guildLoot" },
         commands = { ["/g"] = "" },
     },
     {
@@ -171,15 +235,41 @@ local CHANNELS = {
         commands = { ["/p"] = "", ["/party"] = "" },
     },
     {
+        key = "raidChat", settingsKey = "raidSettings", title = "Raid", sendType = "RAID",
+        isAvailable = inHomeRaid, membershipEvents = GROUP_EVENTS,
+        events = { CHAT_MSG_RAID = "RAID", CHAT_MSG_RAID_LEADER = "RAID_LEADER", CHAT_MSG_RAID_WARNING = "RAID_WARNING" },
+        commands = { ["/ra"] = "", ["/raid"] = "" },
+    },
+    {
+        key = "instanceChat", settingsKey = "instanceSettings", title = "Instance", sendType = "INSTANCE_CHAT",
+        isAvailable = inInstanceGroup, membershipEvents = GROUP_EVENTS,
+        events = { CHAT_MSG_INSTANCE_CHAT = "INSTANCE_CHAT", CHAT_MSG_INSTANCE_CHAT_LEADER = "INSTANCE_CHAT_LEADER" },
+        commands = { ["/i"] = "", ["/instance"] = "" },
+    },
+    {
+        key = "officerChat", settingsKey = "officerSettings", title = "Officer", sendType = "OFFICER",
+        -- Scope the live buffer to this guild, but never persist it or merge it into Guild.
+        sessionOnly = true, clearOnLeave = true, guildHistory = true,
+        sendMessage = function(text)
+            if not canUseOfficerChat() then return false, "StackChat: Officer chat is not available." end
+            return C_ChatInfo.SendChatMessage(text, "OFFICER")
+        end,
+        isAvailable = canUseOfficerChat, membershipEvents = GUILD_EVENTS,
+        events = { CHAT_MSG_OFFICER = "OFFICER" }, commands = { ["/o"] = "", ["/officer"] = "" },
+    },
+    {
         key = "systemChat", settingsKey = "systemSettings", title = "System Messages",
         events = {
             CHAT_MSG_SYSTEM = "SYSTEM", CHAT_MSG_BN = "BN",
-            CHAT_MSG_BN_WHISPER_PLAYER_OFFLINE = "BN_WHISPER_PLAYER_OFFLINE",
             CHAT_MSG_BN_INLINE_TOAST_ALERT = "BN_INLINE_TOAST_ALERT",
             CHAT_MSG_BN_INLINE_TOAST_BROADCAST = "BN_INLINE_TOAST_BROADCAST",
             CHAT_MSG_BN_INLINE_TOAST_BROADCAST_INFORM = "BN_INLINE_TOAST_BROADCAST_INFORM",
             CHAT_MSG_BN_INLINE_TOAST_CONVERSATION = "BN_INLINE_TOAST_CONVERSATION",
         },
+        filters = { { "battleNetSocial", "Show Battle.net social alerts", true },
+            { "battleNetBroadcasts", "Show Battle.net broadcasts" }, { "battleNetConversations", "Show Battle.net conversation notices", true } },
+        eventFilters = { BN_INLINE_TOAST_ALERT = "battleNetSocial", BN_INLINE_TOAST_BROADCAST = "battleNetBroadcasts",
+            BN_INLINE_TOAST_BROADCAST_INFORM = "battleNetBroadcasts", BN_INLINE_TOAST_CONVERSATION = "battleNetConversations" },
         defaultMinimized = true,
     },
     {
@@ -192,12 +282,38 @@ local CHANNELS = {
         key = "generalChat", settingsKey = "generalSettings", title = "General", sendType = "CHANNEL",
         defaultMinimized = true,
         events = { CHAT_MSG_CHANNEL = "CHANNEL" }, channelID = generalChannelID, getTarget = generalChannelTarget,
+        filters = { { "channelNotices", "Show routine channel notices" } },
     },
     {
         key = "tradeChat", settingsKey = "tradeSettings", title = "Trade", sendType = "CHANNEL",
         defaultMinimized = true,
         events = { CHAT_MSG_CHANNEL = "CHANNEL" }, channelID = function() return TRADE_CHANNEL_ID end,
         getTarget = tradeChannelTarget,
+        filters = { { "channelNotices", "Show routine channel notices" } },
+    },
+    {
+        key = "encounterChat", settingsKey = "encounterSettings", title = "Encounter", defaultMinimized = true,
+        defaultHiddenMode = "none", passive = true, sessionOnly = true,
+        events = { CHAT_MSG_RAID_BOSS_EMOTE = "RAID_BOSS_EMOTE", CHAT_MSG_RAID_BOSS_WHISPER = "RAID_BOSS_WHISPER" },
+    },
+    {
+        key = "battlegroundChat", settingsKey = "battlegroundSettings", title = "Battleground Updates", defaultMinimized = true,
+        defaultHiddenMode = "none", sessionOnly = true, clearOnLeave = true, isAvailable = inBattleground,
+        membershipEvents = { "ZONE_CHANGED_NEW_AREA" }, events = { CHAT_MSG_BG_SYSTEM_NEUTRAL = "BG_SYSTEM_NEUTRAL",
+            CHAT_MSG_BG_SYSTEM_ALLIANCE = "BG_SYSTEM_ALLIANCE", CHAT_MSG_BG_SYSTEM_HORDE = "BG_SYSTEM_HORDE" },
+    },
+    {
+        key = "progressionChat", settingsKey = "progressionSettings", title = "Progression", defaultMinimized = true,
+        defaultHiddenMode = "none", preformatted = true,
+        events = { CHAT_MSG_ACHIEVEMENT = "ACHIEVEMENT", CHAT_MSG_COLLECTED_APPEARANCE = "COLLECTED_APPEARANCE",
+            CHAT_MSG_SKILL = "SKILL", CHAT_MSG_TRADESKILLS = "TRADESKILLS", CHAT_MSG_COMBAT_XP_GAIN = "COMBAT_XP_GAIN",
+            CHAT_MSG_COMBAT_HONOR_GAIN = "COMBAT_HONOR_GAIN", CHAT_MSG_COMBAT_FACTION_CHANGE = "COMBAT_FACTION_CHANGE" },
+        filters = { { "achievements", "Show achievements", true }, { "collections", "Show collected appearances", true },
+            { "professions", "Show skills and professions", true }, { "experience", "Show experience gains", true },
+            { "honor", "Show honor gains", true }, { "reputation", "Show reputation changes", true },
+            { "experiencePreviews", "Preview experience gains when hidden" } },
+        eventFilters = { ACHIEVEMENT = "achievements", COLLECTED_APPEARANCE = "collections", SKILL = "professions",
+            TRADESKILLS = "professions", COMBAT_XP_GAIN = "experience", COMBAT_HONOR_GAIN = "honor", COMBAT_FACTION_CHANGE = "reputation" },
     },
 }
 
@@ -602,6 +718,10 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
             description:CreateButton("Minimize", function() setChatState("minimized") end)
             local undock = state == "docked"
             description:CreateButton(undock and "Undock" or "Dock", function() setChatState(undock and "floating" or "docked") end)
+            if channel.listMembers then
+                description:CreateDivider()
+                description:CreateButton("List members", channel.listMembers)
+            end
         end)
     end
 
@@ -674,7 +794,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
     local function formatSender(entry, label)
         local sender, chatType = entry.sender, entry.chatType
         if not channel.sendType or (issecretvalue and issecretvalue(sender))
-            or chatType:match("^MONSTER_") then return label, false end
+            or chatType == "GUILD_DISCORD" or chatType:match("^MONSTER_") then return label, false end
 
         local battleNet = chatType == "BN_WHISPER" or chatType == "BN_WHISPER_INFORM"
         local guid = entry.guid
@@ -710,7 +830,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
             shortSender = sender:match("^([^%s]+)%s+%S")
         end
 
-        if chatType == "MONSTER_EMOTE" then
+        if chatType == "MONSTER_EMOTE" or chatType == "RAID_BOSS_EMOTE" then
             -- NPC emotes can contain a literal %s for the actor, or be complete sentences.
             if hasSender and not (issecretvalue and issecretvalue(text)) then
                 local first, last = text:find("%s", 1, true)
@@ -754,12 +874,22 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
             end
         end
 
+        if not (issecretvalue and issecretvalue(text)) then
+            local prefix = MESSAGE_PREFIXES[chatType]
+            if prefix then text = prefix .. text end
+        end
         local color = entry.colorType and ChatTypeInfo[entry.colorType] or ChatTypeInfo[chatType] or ChatTypeInfo.SYSTEM
         if color then return text, color.r, color.g, color.b end
         return text, 1, 1, 1
     end
 
+    local function allows(chatType)
+        local filter = channel.eventFilters and channel.eventFilters[chatType]
+        return not filter or options[filter] == true
+    end
+
     local function renderLine(line)
+        if type(line) == "table" and not allows(line.chatType) then return end
         if type(line) == "string" then
             messages:AddMessage(line, 0.65, 0.65, 0.65)
         else
@@ -1054,6 +1184,10 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
             unread = false
             stopEffects()
             shared.remove(stackRow)
+            if channel.clearOnLeave then
+                history, previousEntry = {}, nil
+                messages:Clear()
+            end
         end
         placeChat()
         window:SetShown(defaultWindowShown())
@@ -1066,46 +1200,15 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
     end
     if not channel.transient then window:RegisterEvent("PLAYER_ENTERING_WORLD") end
 
-    local function receiveMessage(event, text, sender, _, _, _, _, zoneChannelID, channelIndex, _, _, lineID, guid, bnetAccountID)
-        local chatType = channel.events[event]
-        if not chatType then
-            if channel.membershipEvents then refreshAvailability() else loadScrollback() end
-            return
-        end
-        if not available then return end
-        if channel.channelID and ((issecretvalue and issecretvalue(zoneChannelID)) or zoneChannelID ~= channel.channelID()) then
-            return
-        end
-        if not hasMessageText(text) then return end
-        local key = syncScrollbackKey()
-        loadScrollback()
-        if resetIdleTimer then resetIdleTimer() end
-
-        if channel.onMessage then channel.onMessage(event, sender, bnetAccountID) end
-        local colorType
-        if chatType == "CHANNEL" and not (issecretvalue and issecretvalue(channelIndex)) and type(channelIndex) == "number" then
-            colorType = "CHANNEL" .. channelIndex
-        end
-        -- Loot notifications already include the recipient in the event text.
-        if channel.preformatted then sender = nil end
-        local entry = { chatType = chatType, text = text, sender = sender, colorType = colorType,
-            lineID = lineID, guid = guid, bnetAccountID = bnetAccountID }
-        scrollback.tag(entry)
-        entry.persisted = scrollback.record(channel.settingsKey, key, entry)
-        appendHistory(entry)
+    local function showNewEntry(entry)
         if state == "minimized" then
             if options.hiddenMessageMode ~= "none" then
-                -- A minimized chat uses Shared even in Window mode; it cannot open its own window.
                 shared.enqueue(stackRow, function() return formatMessage(entry) end)
             end
             return
         end
         if manuallyOpen then return end
-        if state == "docked" and adjusting then
-            unread = true
-            return
-        end
-
+        if state == "docked" and adjusting then unread = true; return end
         unread = true
         if previewFrame == window or options.hiddenMessageMode == "window" then
             startPreview(window)
@@ -1118,6 +1221,72 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
             toastEntries[#toastEntries + 1] = entry
             renderToast()
         end
+    end
+
+    -- Feedback is not conversation activity and is never written to SavedVariables.
+    local function addNotice(text, chatType, notify)
+        if not available or not hasMessageText(text) then return false end
+        local entry = { text = text, chatType = chatType or "SYSTEM" }
+        appendLine(entry)
+        if notify then showNewEntry(entry) end
+        return true
+    end
+
+    local lastMOTD, motdGuild
+    local function showMOTD(text)
+        if not available then lastMOTD, motdGuild = nil, nil; return end
+        local currentGuild = guildScrollbackKey()
+        if currentGuild ~= motdGuild then motdGuild, lastMOTD = currentGuild, nil end
+        text = publicString(text)
+        if text and text ~= lastMOTD then
+            lastMOTD = text
+            addNotice(text, "GUILD_MOTD")
+        end
+    end
+
+    local function receiveMessage(event, text, sender, _, channelName, _, flags, zoneChannelID, channelIndex, channelBaseName,
+        _, lineID, guid, bnetAccountID, _, _, _, _, discordInfo)
+        local chatType = channel.events[event]
+        if not chatType then
+            if channel.membershipEvents then refreshAvailability() else loadScrollback() end
+            if channel.events.GUILD_MOTD then
+                local motd = available and C_GuildInfo and C_GuildInfo.GetMOTD and C_GuildInfo.GetMOTD()
+                showMOTD(motd)
+            end
+            return
+        end
+        if channel.matches and not channel.matches(zoneChannelID, channelIndex, channelBaseName, channelName) then return end
+        if channel.isAvailable and channel.clearOnLeave then refreshAvailability() end
+        if not available then return end
+        if event == "GUILD_MOTD" then showMOTD(text); return end
+        if channel.channelID and ((issecretvalue and issecretvalue(zoneChannelID)) or zoneChannelID ~= channel.channelID()) then return end
+        if chatType == "GUILD" then
+            if issecretvalue and issecretvalue(discordInfo) then return end
+            local userID = type(discordInfo) == "table" and discordInfo.userID
+            if issecretvalue and issecretvalue(userID) then return end
+            if publicString(flags) == "DISCORD" or (userID and userID ~= 0 and userID ~= "0" and userID ~= "") then
+                chatType = "GUILD_DISCORD"
+            end
+        end
+        if not allows(chatType) or not hasMessageText(text) then return end
+        local key = syncScrollbackKey()
+        loadScrollback()
+        if resetIdleTimer then resetIdleTimer() end
+        if channel.onMessage then channel.onMessage(event, sender, bnetAccountID) end
+        local colorType
+        if chatType == "CHANNEL" and finiteNumber(channelIndex) then colorType = "CHANNEL" .. channelIndex end
+        if chatType == "GUILD_ITEM_LOOTED" and publicString(text) and publicString(sender) then
+            local name = formatSender({ chatType = chatType, sender = sender, guid = guid, lineID = lineID }, sender)
+            if text:find("$s", 1, true) then text, sender = text:gsub("%$s", function() return name end), nil end
+        end
+        if channel.preformatted and chatType ~= "ACHIEVEMENT" then sender = nil end
+        local entry = { chatType = chatType, text = text, sender = sender, colorType = colorType,
+            lineID = lineID, guid = guid, bnetAccountID = bnetAccountID }
+        scrollback.tag(entry)
+        if not channel.sessionOnly then entry.persisted = scrollback.record(channel.settingsKey, key, entry) end
+        appendHistory(entry)
+        local quiet = channel.passive or chatType == "RAID_WARNING" or (chatType == "COMBAT_XP_GAIN" and not options.experiencePreviews)
+        if not quiet then showNewEntry(entry) end
     end
     window:SetScript("OnEvent", function(_, ...) receiveMessage(...) end)
 
@@ -1180,6 +1349,17 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
     return {
         destination = destination,
         receiveMessage = receiveMessage,
+        addNotice = addNotice,
+        setListMembers = function(action) channel.listMembers = action end,
+        showsChannelNotices = function() return options.channelNotices == true end,
+        isAvailable = function() return available end,
+        refreshAvailability = channel.isAvailable and refreshAvailability,
+        refreshFilters = function()
+            stopEffects()
+            shared.remove(stackRow)
+            refreshNames()
+            if channel.isAvailable then refreshAvailability() end
+        end,
         applyFontSize = function()
             applyFontSize()
             if #toastEntries > 0 then renderToast() end
@@ -1200,14 +1380,19 @@ function addon.GetVisibilityTimeout(global, options)
     return (options.overrideWindowSeconds and options.windowSeconds) or global.windowSeconds
 end
 
-local function initializeOptions(options, persistByDefault)
-    if type(options.saveScrollback) ~= "boolean" then options.saveScrollback = not not persistByDefault end
+local function initializeOptions(options, persistByDefault, channel)
+    channel = channel or {}
+    if channel.sessionOnly then options.saveScrollback = false
+    elseif type(options.saveScrollback) ~= "boolean" then options.saveScrollback = not not persistByDefault end
+    for _, filter in ipairs(channel.filters or {}) do
+        if type(options[filter[1]]) ~= "boolean" then options[filter[1]] = filter[3] == true end
+    end
     options.scrollbackLimit = math.min(addon.MAX_SCROLLBACK_LIMIT,
         math.max(1, math.floor(finiteNumber(options.scrollbackLimit, DEFAULT_SCROLLBACK_LIMIT))))
     if type(options.showLastNames) ~= "boolean" then options.showLastNames = true end
     if options.hiddenMessageMode == "glow" then options.hiddenMessageMode = "none" end
     if options.previousNonNotificationMode == "glow" then options.previousNonNotificationMode = "none" end
-    if not HIDDEN_MODES[options.hiddenMessageMode] then options.hiddenMessageMode = "notification" end
+    if not HIDDEN_MODES[options.hiddenMessageMode] then options.hiddenMessageMode = channel.defaultHiddenMode or "notification" end
     options.overrideWindowSeconds = options.overrideWindowSeconds == true
     options.windowSeconds = addon.NormalizeVisibilityTimeout(options.windowSeconds)
 end
@@ -1220,11 +1405,6 @@ local function createWhisperRouter(stack, shared, global, category, chatControls
     local conversations, byKey, byAccount = {}, {}, {}
     local records, lastIncoming, unknown
 
-    local function playerKey(target)
-        local realm = GetNormalizedRealmName and GetNormalizedRealmName()
-        if realm and realm ~= "" and not target:find("-", 1, true) then target = target .. "-" .. realm end
-        return "player:" .. target:lower()
-    end
 
     local function createConversation(key, target, battleNet, title, layout)
         local contact = { key = key, target = target, title = title, layout = layout }
@@ -1368,10 +1548,52 @@ local function createWhisperRouter(stack, shared, global, category, chatControls
     restoreConversations(true)
     return {
         reply = function() return lastIncoming end,
+        findExisting = function(key)
+            local contact = key and byKey[key]
+            return contact and contact.controls
+        end,
         tell = function(name) return getConversation(name, false, name).destination end,
     }
 end
 
+local function registerDeliveryNotices(findWhisper, findChannel, system)
+    local receiver = CreateFrame("Frame")
+    for _, event in ipairs({ "CHAT_MSG_AFK", "CHAT_MSG_DND", "CHAT_MSG_IGNORED", "CHAT_MSG_FILTERED",
+        "CHAT_MSG_RESTRICTED", "CHAT_MSG_BN_WHISPER_PLAYER_OFFLINE" }) do receiver:RegisterEvent(event) end
+    receiver:SetScript("OnEvent", function(_, event, text, sender, ...)
+        local name = publicString(sender)
+        local away = event == "CHAT_MSG_AFK" or event == "CHAT_MSG_DND"
+        local offline = event == "CHAT_MSG_BN_WHISPER_PLAYER_OFFLINE"
+        local ignored = event == "CHAT_MSG_IGNORED"
+        local chatType = event:sub(10)
+        if away then
+            if not hasMessageText(text) then return end
+            local label = event == "CHAT_MSG_AFK" and "AFK" or "DND"
+            if name and publicString(text) then text = ("[%s] %s: %s"):format(label, name, text) end
+        elseif ignored then
+            text = name and ("%s is ignoring you."):format(name) or "The recipient is ignoring you."
+        elseif offline then
+            if not hasMessageText(text) then text = "The Battle.net recipient is offline." end
+        elseif event == "CHAT_MSG_FILTERED" then
+            text = "A chat message was blocked by a filter."
+        else
+            text = CHAT_RESTRICTED_TRIAL or "That chat action is restricted."
+        end
+        if away or ignored or offline then
+            local accountID = select(11, ...)
+            local battleNet = offline or ((not issecretvalue or not issecretvalue(accountID))
+                and type(accountID) == "number" and accountID > 0)
+            local key = noticeContactKey(sender, accountID, battleNet)
+            local chat = findWhisper(key)
+            if chat and chat.addNotice(text, chatType) then return end
+        else
+            local _, channelName, _, _, zone, slot, baseName = ...
+            local chat = findChannel(zone, slot, baseName, channelName)
+            if chat and chat.addNotice(text, chatType, true) then return end
+        end
+        if not away then system.addNotice(text, chatType, true) end
+    end)
+end
 local loader = CreateFrame("Frame")
 loader:RegisterEvent("ADDON_LOADED")
 loader:SetScript("OnEvent", function(self, _, loadedAddon)
@@ -1411,13 +1633,12 @@ loader:SetScript("OnEvent", function(self, _, loadedAddon)
             shared.refresh()
         end,
     }, MIN_FONT_SIZE, MAX_FONT_SIZE)
-    local channels = { unpack(CHANNELS) }
-    if not global.separateWhispers then channels[#channels + 1] = createWhisperChannel() end
-    for _, channel in ipairs(channels) do
+    local windows = {}
+    local function addChannel(channel)
         if type(StackChatDB[channel.key]) ~= "table" then StackChatDB[channel.key] = {} end
         if type(StackChatDB[channel.settingsKey]) ~= "table" then StackChatDB[channel.settingsKey] = {} end
         local options = StackChatDB[channel.settingsKey]
-        initializeOptions(options, channel.persistByDefault)
+        initializeOptions(options, channel.persistByDefault, channel)
         scrollback.configure(channel.settingsKey, options)
         local controls = createChatWindow(channel, StackChatDB[channel.key], options, global, stack, shared, scrollback)
         local refreshScrollback = controls.refreshScrollback
@@ -1426,11 +1647,31 @@ loader:SetScript("OnEvent", function(self, _, loadedAddon)
             refreshScrollback()
         end
         chatControls[#chatControls + 1] = controls
-        addon.RegisterSettings(category, channel.title, options, global, controls)
+        addon.RegisterSettings(category, channel.title, options, global, controls, channel)
+        windows[channel.key] = controls
+        return controls
     end
-    local whispers
+    for _, channel in ipairs(CHANNELS) do addChannel(channel) end
+    local whispers, findWhisper
     if global.separateWhispers then
         whispers = createWhisperRouter(stack, shared, global, category, chatControls, scrollback)
+        findWhisper = whispers.findExisting
+    else
+        local channel = createWhisperChannel()
+        local controls = addChannel(channel)
+        findWhisper = function(key) if channel.knowsContact(key) then return controls end end
+    end
+    if type(StackChatDB.channelPins) ~= "table" then StackChatDB.channelPins = {} end
+    local pinMenu, findChannel = addon.CreateChannelPins(StackChatDB.channelPins, addChannel, windows, generalChannelID, playerKey)
+    registerDeliveryNotices(findWhisper, findChannel, windows.systemChat)
+    addon.RegisterChannelPinSettings(category, pinMenu)
+    if C_VoiceChat and GetCVarBool then
+        addChannel({ key = "transcriptionChat", settingsKey = "transcriptionSettings", title = "Transcription",
+            defaultMinimized = true, defaultHiddenMode = "none", sessionOnly = true, clearOnLeave = true,
+            filters = { { "transcripts", "Show voice transcripts (requires speech-to-text)" } },
+            isAvailable = function() return StackChatDB.transcriptionSettings.transcripts and GetCVarBool("speechToText") end,
+            membershipEvents = { "CVAR_UPDATE" }, events = { CHAT_MSG_VOICE_TEXT = "VOICE_TEXT" },
+        })
     end
     stack:Start()
     addon.RegisterChatInputBindings(global, whispers)

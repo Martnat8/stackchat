@@ -287,7 +287,8 @@ local function listChats(expected)
     assert(dropdown:IsMenuOpen(), 'releasing the mouse button must not close the dropdown')
     local notifications = notificationsIndex()
     assert(menu[notifications - 1].kind == 'divider')
-    assert(menuLabels(menu, 1, notifications - 2) == expected)
+    expected = expected .. ', Encounter, Progression'
+    assert(menuLabels(menu, 1, notifications - 2) == expected, menuLabels(menu, 1, notifications - 2))
     assert(menuLabels(menu, notifications + 1, #menu, true) == expected)
     click(UIParent)
     assert(not dropdown:IsMenuOpen(), 'clicking outside should dismiss the dropdown')
@@ -571,6 +572,8 @@ assert(db.generalChat.state == 'docked' and placementOf(general) == originalRow 
 pickChat('System Messages')
 assert(dropdown:IsVisible(), 'Shared stays visible while Loot is still minimized')
 pickChat('Loot')
+pickChat('Encounter')
+pickChat('Progression')
 assert(not dropdown:IsVisible() and not dropdown:IsMenuOpen())
 
 -- Both placement and the previous state survive reloads.
@@ -1972,4 +1975,263 @@ do
     assert(not findToggle():GetChecked() and ChatFrame1:IsVisible(), 'opt-out must survive reload')
 end
 
-print('PASS: item links, icon-only buttons, short titles, chat backdrops and fades, stock visibility, timeouts, loot, membership, whispers, restored whisper windows, persisted scrollback, Shared timing, chat states and composer')
+-- Expanded WoW: Forever routes: membership, quiet notices, opt-in filters and identity-based pins.
+do
+    local oldGroup, oldRaid, oldInstance, oldGuild = IsInGroup, IsInRaid, IsInInstance, C_GuildInfo
+    local oldVoice, oldCvar, oldClub, oldGuid, oldTimer, oldBN = C_VoiceChat, GetCVarBool, C_Club, UnitGUID, C_Timer, C_BattleNet
+    local oldJoined, oldChannelInfo, oldList, oldUtil = GetChannelList, C_ChatInfo.GetChannelInfoFromIdentifier, ListChannelByName, ChatFrameUtil
+    local homeRaid, instanceGroup, inBG, officerAccess, speech = false, false, false, false, true
+    LE_PARTY_CATEGORY_INSTANCE = 2
+    IsInGroup = function(which) if which == LE_PARTY_CATEGORY_INSTANCE then return instanceGroup end return oldGroup(which) end
+    IsInRaid = function(which) assert(which == LE_PARTY_CATEGORY_HOME); return homeRaid end
+    IsInInstance = function() return inBG, inBG and 'pvp' or 'none' end
+    C_GuildInfo = { IsGuildOfficer = function() return officerAccess end, GetMOTD = function() return 'Welcome' end }
+    C_Club = { GetGuildClubId = function() return 123 end }
+    UnitGUID = function() return 'Player-Chats' end
+    C_VoiceChat = {}; GetCVarBool = function(key) assert(key == 'speechToText'); return speech end
+    C_BattleNet = { GetAccountInfoByID = function(id) if id == 42 then return { battleTag = 'Stable#1234' } end end }
+    local pending, idle = {}, 0
+    C_Timer = { After = function(_, f) pending[#pending + 1] = f end,
+        NewTimer = function() idle = idle + 1; return { Cancel = function() end } end }
+    local function advance()
+        now = now + 1
+        local callbacks = pending
+        pending = {}
+        for _, callback in ipairs(callbacks) do callback() end
+    end
+
+    local joined = { 1, 'General - Valley', false, 4, 'Raid Friends', false, 6, 'Find Group - Valley', false, 9, 'Community:43:99', false }
+    GetChannelList = function() return unpack(joined) end
+    local oldShortcut = C_ChatInfo.GetChannelShortcutForChannelID
+    C_ChatInfo.GetChannelShortcutForChannelID = function(id) if id == 2 then return 'Trade' end end
+    C_ChatInfo.GetChannelInfoFromIdentifier = function(identifier)
+        local slot = tonumber(identifier)
+        if slot == 1 then return { zoneChannelID = 1 } end
+        if slot == 6 then return { zoneChannelID = 26 } end
+        return { zoneChannelID = 0 }
+    end
+    local requested
+    ListChannelByName = function(slot) requested = slot end
+    ChatFrameUtil = { ResolveChannelName = function(name)
+        if name == 'Community:43:99' then return 'My Community - Raids' end
+    end }
+
+    local config = { global = { hideStockChat = false }, officerSettings = { saveScrollback = true } }
+    initialize(config)
+    local function emit(event, ...)
+        for _, f in ipairs(frames) do if f.events[event] then f:fire('OnEvent', event, ...) end end
+    end
+    local function chat(title)
+        for _, tooltip in ipairs(frames) do
+            if tooltip:GetParent() and tooltip.parent.kind == 'Button' and tooltip.parts[1] and tooltip.parts[1]:GetText() == title then
+                for _, f in ipairs(frames) do
+                    if f.parent == tooltip.parent.parent and f.scripts.OnEvent then
+                        return f, child(f, 'ScrollingMessageFrame'), tooltip.parent
+                    end
+                end
+            end
+        end
+    end
+    local function settingsPanel(title)
+        for _, f in ipairs(frames) do
+            if not f:GetParent() and f.parts[1] and f.parts[1]:GetText() == title then return f end
+        end
+        error('missing settings panel: ' .. title)
+    end
+    local function toggle(title, label, value)
+        for _, part in ipairs(settingsPanel(title).parts) do
+            if part:GetText() == label then
+                local button = part.points.LEFT[1]
+                button:SetChecked(value); button:fire('OnClick')
+                return
+            end
+        end
+        error('missing option: ' .. label)
+    end
+    local function restore(title)
+        for _, f in ipairs(frames) do
+            if f.kind == 'DropdownButton' and f.parent.parts[1]:GetText() == 'Shared' then
+                f:SetMenuOpen(true)
+                local action = menuAction(title, 1, notificationsIndex() - 2)
+                f:CloseMenu(); action(); return
+            end
+        end
+        error('missing Shared dropdown')
+    end
+    local function includes(history, literal)
+        for _, message in ipairs(history.messages) do if message:find(literal, 1, true) then return true end end
+        return false
+    end
+    local function sendCommand(command, title, text)
+        local binding
+        for _, f in ipairs(frames) do if f.name == 'StackChatOpenChatButton' then binding = f end end
+        binding:fire('OnClick', 'RightButton')
+        local box
+        for _, f in ipairs(frames) do if f.kind == 'EditBox' and f:HasFocus() then box = f end end
+        box:SetText(command); box:fire('OnTextChanged', true)
+        local window = chat(title)
+        local destination = child(window.parent, 'EditBox')
+        assert(destination:HasFocus(), command .. ' did not focus ' .. title)
+        destination:SetText(text); destination:fire('OnEnterPressed')
+    end
+
+    local raid, raidHistory = chat('Raid')
+    local instance, instanceHistory = chat('Instance')
+    local officer, officerHistory = chat('Officer')
+    assert(not raid:IsVisible() and not instance:IsVisible() and not officer:IsVisible())
+    emit('CHAT_MSG_OFFICER', 'not authorized', 'Guildmate')
+    assert(#officerHistory.messages == 0 and not config.officerSettings.saveScrollback)
+    homeRaid, instanceGroup, officerAccess, inBG = true, true, true, true
+    emit('GROUP_ROSTER_UPDATE'); emit('GUILD_ROSTER_UPDATE'); emit('ZONE_CHANGED_NEW_AREA')
+    assert(raid:IsVisible() and instance:IsVisible() and officer:IsVisible())
+    assert(config.encounterChat.state == 'minimized' and config.battlegroundChat.state == 'minimized'
+        and config.progressionChat.state == 'minimized')
+    emit('CHAT_MSG_RAID_LEADER', 'move now', 'Lead')
+    emit('CHAT_MSG_RAID_WARNING', 'warning', 'Lead')
+    emit('CHAT_MSG_INSTANCE_CHAT_LEADER', 'ready?', 'Guide')
+    emit('CHAT_MSG_OFFICER', 'private officer discussion', 'Guildmate')
+    assert(includes(raidHistory, '[Leader]') and includes(raidHistory, '[Raid Warning]'))
+    assert(includes(instanceHistory, 'ready?') and not includes(instanceHistory, 'move now'))
+    assert(includes(officerHistory, 'private officer discussion') and not config.scrollback.officerSettings)
+    sendCommand('/ra ', 'Raid', 'raid reply'); assert(sent[#sent][2] == 'RAID')
+    sendCommand('/i ', 'Instance', 'instance reply'); assert(sent[#sent][2] == 'INSTANCE_CHAT')
+    sendCommand('/o ', 'Officer', 'officer reply'); assert(sent[#sent][2] == 'OFFICER')
+    officerAccess, homeRaid, instanceGroup = false, false, false
+    emit('GUILD_ROSTER_UPDATE'); emit('GROUP_ROSTER_UPDATE')
+    assert(not raid:IsVisible() and not instance:IsVisible() and not officer:IsVisible() and #officerHistory.messages == 0)
+
+    local _, localHistory = chat('Local')
+    local _, partyHistory = chat('Party')
+    emit('CHAT_MSG_MONSTER_PARTY', 'NPC party line', 'NPC')
+    emit('CHAT_MSG_MONSTER_WHISPER', 'NPC private line', 'NPC')
+    assert(includes(localHistory, 'NPC party line') and includes(localHistory, 'NPC private line') and #partyHistory.messages == 0)
+    toggle('Local', 'Show NPC dialogue', false)
+    toggle('Local', 'Show built-in text emotes', false)
+    emit('CHAT_MSG_MONSTER_SAY', 'hidden speech', 'NPC')
+    emit('CHAT_MSG_TEXT_EMOTE', 'Someone waves.', 'Someone')
+    emit('CHAT_MSG_EMOTE', 'greets the group.', 'Someone')
+    assert(not includes(localHistory, 'hidden speech') and not includes(localHistory, 'waves.') and includes(localHistory, 'greets the group.'))
+
+    local _, guildHistory = chat('Guild')
+    assert(#guildHistory.messages == 1 and includes(guildHistory, 'Welcome'))
+    emit('GUILD_MOTD', 'Welcome')
+    assert(#guildHistory.messages == 1)
+    local function bridged(event, text)
+        emit(event, text, 'External Name', nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,{ userID = 9 })
+    end
+    bridged('CHAT_MSG_GUILD', 'blocked bridge')
+    bridged('CHAT_MSG_GUILD_DISCORD', 'blocked explicit bridge')
+    assert(#guildHistory.messages == 1 and not config.scrollback.guildSettings)
+    toggle('Guild', 'Show linked Discord messages', true)
+    bridged('CHAT_MSG_GUILD', 'accepted bridge')
+    assert(includes(guildHistory, '[Discord] External Name: accepted bridge'))
+    advance()
+    local guildSaved = config.scrollback.guildSettings.chats['123']
+    assert(#guildSaved == 1 and guildSaved[1].chatType == 'GUILD_DISCORD')
+    toggle('Guild', 'Show linked Discord messages', false)
+    assert(not includes(guildHistory, 'accepted bridge'))
+    local _, systemHistory = chat('System Messages')
+    emit('CHAT_MSG_BN_INLINE_TOAST_BROADCAST', 'broadcast', 'Friend')
+    assert(not includes(systemHistory, 'broadcast'))
+    toggle('System Messages', 'Show Battle.net broadcasts', true)
+    emit('CHAT_MSG_BN_INLINE_TOAST_BROADCAST', 'broadcast', 'Friend')
+    assert(includes(systemHistory, 'broadcast'))
+
+    local encounter, encounterHistory = chat('Encounter')
+    local bg, bgHistory = chat('Battleground Updates')
+    local progression, progressionHistory = chat('Progression')
+    assert(not encounter:IsVisible() and not bg:IsVisible() and not progression:IsVisible())
+    assert(not child(encounter.parent, 'EditBox') and not child(bg.parent, 'EditBox') and not child(progression.parent, 'EditBox'))
+    emit('CHAT_MSG_RAID_BOSS_WHISPER', 'move alone', 'Boss')
+    emit('CHAT_MSG_BG_SYSTEM_HORDE', 'flag taken')
+    emit('CHAT_MSG_COMBAT_XP_GAIN', '10 XP')
+    restore('Encounter'); restore('Battleground Updates'); restore('Progression')
+    assert(includes(encounterHistory, '[Personal] Boss: move alone') and includes(bgHistory, 'flag taken'))
+    assert(includes(progressionHistory, '10 XP'))
+    toggle('Progression', 'Show experience gains', false)
+    emit('CHAT_MSG_COMBAT_XP_GAIN', '99 XP')
+    assert(not includes(progressionHistory, '99 XP'))
+    local voice, voiceHistory = chat('Transcription')
+    emit('CHAT_MSG_VOICE_TEXT', 'not opted in', 'Voice')
+    assert(not voice:IsVisible() and #voiceHistory.messages == 0)
+    toggle('Transcription', 'Show voice transcripts (requires speech-to-text)', true)
+    emit('CHAT_MSG_VOICE_TEXT', 'transcript', 'Voice')
+    restore('Transcription'); assert(includes(voiceHistory, 'transcript') and not config.scrollback.transcriptionSettings)
+    speech = false; emit('CVAR_UPDATE'); assert(not voice:IsVisible() and #voiceHistory.messages == 0)
+
+    emit('CHAT_MSG_WHISPER', 'Hello', 'Known-Realm')
+    emit('CHAT_MSG_BN_WHISPER_INFORM', 'Hi', 'BNet Friend', nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,42)
+    local _, whisperHistory = chat('Known-Realm')
+    local _, bnHistory = chat('BNet Friend')
+    local timersBefore = idle
+    emit('CHAT_MSG_AFK', 'away today', 'Known-Realm')
+    emit('CHAT_MSG_DND', 'unrelated', 'Unknown-Realm')
+    emit('CHAT_MSG_BN_WHISPER_PLAYER_OFFLINE', 'matched offline', 'BNet Friend', nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,42)
+    emit('CHAT_MSG_BN_WHISPER_PLAYER_OFFLINE', 'unattributed offline', '')
+    assert(includes(whisperHistory, 'away today') and includes(bnHistory, 'matched offline'))
+    assert(not includes(systemHistory, '[DND]') and includes(systemHistory, 'unattributed offline'))
+    assert(not chat('Unknown-Realm') and idle == timersBefore)
+    advance()
+    sendCommand('/r ', 'Known-Realm', 'a real reply')
+    assert(sent[#sent][2] == 'WHISPER' and sent[#sent][4] == 'Known-Realm')
+    local whisperSaved = config.scrollback.whisperSettings.chats['Player-Chats/player:known-realm']
+    assert(#whisperSaved == 1 and whisperSaved[1].text == 'Hello')
+
+    local function pin(label)
+        local dropdown = child(settingsPanel('Pinned channels'), 'DropdownButton')
+        dropdown:SetMenuOpen(true)
+        local action = menuAction(label)
+        dropdown:CloseMenu(); action()
+    end
+    pin('Pin Raid Friends'); pin('Pin Find Group - Valley'); pin('Pin My Community - Raids')
+    assert(config.channelPins['name:raid friends'].enabled and config.channelPins['zone:26'].enabled)
+    local pinned, pinHistory, pinButton = chat('Raid Friends')
+    local _, zoneHistory = chat('Find Group - Valley')
+    local _, communityHistory = chat('My Community - Raids')
+    emit('CHAT_MSG_CHANNEL', 'custom', 'Friend', nil, '4. Raid Friends', nil,nil,0,4,'Raid Friends')
+    emit('CHAT_MSG_CHANNEL', 'group recruitment', 'Friend', nil, '6. Find Group - Valley', nil,nil,26,6,'Find Group')
+    emit('CHAT_MSG_COMMUNITIES_CHANNEL', 'community line', 'Friend', nil, '9. Community:43:99', nil,nil,0,9,'Community:43:99')
+    assert(includes(pinHistory, 'custom') and includes(zoneHistory, 'group recruitment') and includes(communityHistory, 'community line'))
+    emit('CHAT_MSG_CHANNEL_JOIN', '', 'Another', nil, '4. Raid Friends', nil,nil,0,4,'Raid Friends')
+    assert(not includes(pinHistory, 'Another joined'))
+    toggle('Raid Friends', 'Show routine channel notices', true)
+    emit('CHAT_MSG_CHANNEL_JOIN', '', 'Another', nil, '4. Raid Friends', nil,nil,0,4,'Raid Friends')
+    assert(includes(pinHistory, 'Another joined'))
+    emit('CHAT_MSG_CHANNEL_LIST', 'unrequested roster', '', nil, '4. Raid Friends', nil,nil,0,4,'Raid Friends')
+    assert(not includes(pinHistory, 'unrequested roster'))
+    restore('Raid Friends')
+    contextAction(pinButton, 'List members'); assert(requested == 4)
+    emit('CHAT_MSG_CHANNEL_LIST', 'requested roster', '', nil, '4. Raid Friends', nil,nil,0,4,'Raid Friends')
+    assert(includes(pinHistory, 'requested roster'))
+    emit('CHAT_MSG_FILTERED', 'do not echo this', '', nil, '4. Raid Friends', nil,nil,0,4,'Raid Friends')
+    assert(includes(pinHistory, 'blocked by a filter') and not includes(pinHistory, 'do not echo'))
+    joined[4] = 7 -- The former /4 can now refer to an entirely different joined channel.
+    emit('CHANNEL_UI_UPDATE')
+    emit('CHAT_MSG_CHANNEL', 'wrong slot', 'Another', nil, '4. Raid Friends', nil,nil,0,4,'Raid Friends')
+    emit('CHAT_MSG_CHANNEL', 'new slot', 'Another', nil, '7. Raid Friends', nil,nil,0,7,'Raid Friends')
+    assert(not includes(pinHistory, 'wrong slot') and includes(pinHistory, 'new slot'))
+    local pinnedInput = child(pinned.parent, 'EditBox')
+    for _, f in ipairs(frames) do if f.name == 'StackChatOpenChatButton' then f:fire('OnClick', 'LeftButton') end end
+    for _ = 1, 24 do
+        if pinnedInput:HasFocus() then break end
+        for _, f in ipairs(frames) do
+            if f.kind == 'EditBox' and f:HasFocus() then f:fire('OnTabPressed'); break end
+        end
+    end
+    assert(pinnedInput:HasFocus())
+    pinnedInput:SetText('reply to current slot'); pinnedInput:fire('OnEnterPressed')
+    assert(sent[#sent][2] == 'CHANNEL' and sent[#sent][4] == 7)
+    contextAction(pinButton, 'List members'); assert(requested == 7)
+    pin('Unpin Raid Friends'); assert(not pinned:IsVisible())
+    initialize(config)
+    assert(not chat('Raid Friends') and chat('My Community - Raids') and chat('Find Group - Valley'))
+    assert(not chat('HardcoreDeaths'))
+
+    IsInGroup, IsInRaid, IsInInstance, C_GuildInfo = oldGroup, oldRaid, oldInstance, oldGuild
+    C_VoiceChat, GetCVarBool, C_Club, UnitGUID, C_Timer, C_BattleNet = oldVoice, oldCvar, oldClub, oldGuid, oldTimer, oldBN
+    GetChannelList, C_ChatInfo.GetChannelInfoFromIdentifier, ListChannelByName, ChatFrameUtil = oldJoined, oldChannelInfo, oldList, oldUtil
+    C_ChatInfo.GetChannelShortcutForChannelID = oldShortcut
+    LE_PARTY_CATEGORY_INSTANCE = nil
+end
+
+print('PASS: existing chat and scrollback behavior, group chats, private Officer, NPC filters, quiet notices, minimized feeds, and channel pins')

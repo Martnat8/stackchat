@@ -127,7 +127,20 @@ function addon.RegisterGlobalSettings(addonName, options, controls, minSize, max
     return category
 end
 
-function addon.RegisterSettings(parentCategory, channelTitle, options, global, controls)
+function addon.RegisterChannelPinSettings(category, buildMenu)
+    local panel, title = createPanel("Pinned channels")
+    local description = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    description:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -16)
+    description:SetText("Pin joined channels and linked community streams to the stack.")
+    local dropdown = CreateFrame("DropdownButton", nil, panel, "WowStyle1DropdownTemplate")
+    dropdown:SetPoint("TOPLEFT", description, "BOTTOMLEFT", 0, -8)
+    dropdown:SetWidth(190)
+    dropdown:SetDefaultText("Manage pinned channels")
+    dropdown:SetupMenu(buildMenu)
+    Settings.RegisterCanvasLayoutSubcategory(category, panel, "Pinned channels")
+end
+function addon.RegisterSettings(parentCategory, channelTitle, options, global, controls, channel)
+    channel = channel or {}
     local panel, title = createPanel(channelTitle)
     local showLastNames = addCheckButton(panel, title, "Show player last names")
     showLastNames:SetScript("OnClick", function(self)
@@ -152,7 +165,17 @@ function addon.RegisterSettings(parentCategory, channelTitle, options, global, c
         end
         refreshDuration()
     end)
-    local persist = addCheckButton(panel, timeout, "Save scrollback between sessions")
+    local anchor, filters = timeout, {}
+    for _, filter in ipairs(channel.filters or {}) do
+        local key, label = filter[1], filter[2]
+        local button = addCheckButton(panel, anchor, label)
+        filters[key], anchor = button, button
+        button:SetScript("OnClick", function(self)
+            options[key] = not not self:GetChecked()
+            if controls.refreshFilters then controls.refreshFilters() end
+        end)
+    end
+    local persist = addCheckButton(panel, anchor, "Save scrollback between sessions")
     local limitLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     limitLabel:SetPoint("TOPLEFT", persist, "BOTTOMLEFT", 0, -16)
     limitLabel:SetText(("Messages to save (1–%d)"):format(addon.MAX_SCROLLBACK_LIMIT))
@@ -163,7 +186,9 @@ function addon.RegisterSettings(parentCategory, channelTitle, options, global, c
     limit:SetNumeric(true)
     limit:SetMaxLetters(3)
     local function refreshPersistence()
+        for key, button in pairs(filters) do button:SetChecked(options[key]) end
         persist:SetChecked(options.saveScrollback)
+        if channel.sessionOnly then persist:SetEnabled(false) end
         limit:SetEnabled(options.saveScrollback)
         limit:SetText(tostring(options.scrollbackLimit))
     end

@@ -9,4 +9,5 @@ ChatInput.lua
 ChatStack.lua
 MinimizedChat.lua
 StockChat.lua
+ChannelPins.lua
 LocalChat.lua
