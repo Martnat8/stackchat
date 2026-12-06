@@ -109,7 +109,11 @@ function addon.CreateChatStack(saved, minWidth)
     end
 
     local function saveOrder()
-        for i, row in ipairs(rows) do saved.order[i] = row.key end
+        local order = {}
+        for _, row in ipairs(rows) do
+            if row.key then order[#order + 1] = row.key end
+        end
+        saved.order = order
     end
 
     local function resizeContainerHeight(height)
@@ -307,6 +311,8 @@ function addon.CreateChatStack(saved, minWidth)
 
     function stack:AddRow(row)
         rows[#rows + 1] = row
+        if adjusting and row.setAdjusting then row.setAdjusting(true) end
+        self:Invalidate()
     end
 
     local function sortGroups()

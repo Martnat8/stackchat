@@ -38,6 +38,39 @@ local function tradeChannelTarget()
     end
 end
 
+local WHISPER_EVENTS = {
+    CHAT_MSG_WHISPER = "WHISPER", CHAT_MSG_WHISPER_INFORM = "WHISPER_INFORM",
+    CHAT_MSG_BN_WHISPER = "BN_WHISPER", CHAT_MSG_BN_WHISPER_INFORM = "BN_WHISPER_INFORM",
+}
+
+local function hasMessageText(text)
+    return (issecretvalue and issecretvalue(text)) or (type(text) == "string" and text ~= "")
+end
+
+local function whisperRecipient(event, sender, accountID)
+    local name
+    if not (issecretvalue and issecretvalue(sender)) and type(sender) == "string" and sender ~= "" then
+        name = sender
+    end
+    local battleNet = event == "CHAT_MSG_BN_WHISPER" or event == "CHAT_MSG_BN_WHISPER_INFORM"
+    if not battleNet then return name, false, name end
+    if not (issecretvalue and issecretvalue(accountID)) and type(accountID) == "number"
+        and accountID > 0 and accountID < math.huge then
+        return accountID, true, name
+    end
+    return nil, true, name
+end
+
+local function sendWhisper(text, target, battleNet)
+    if not target then
+        return false, "StackChat: No whisper recipient. Use /w Name message or /r message."
+    elseif battleNet then
+        if not BNSendWhisper then return false end
+        return BNSendWhisper(target, text)
+    end
+    return C_ChatInfo.SendChatMessage(text, "WHISPER", nil, target)
+end
+
 local function createWhisperChannel()
     local target, battleNet, lastIncomingSender
     return {
@@ -50,39 +83,16 @@ local function createWhisperChannel()
                 return nil, "StackChat: No incoming whisper to reply to. Use /w Name message."
             end,
         },
-        events = {
-            CHAT_MSG_WHISPER = "WHISPER", CHAT_MSG_WHISPER_INFORM = "WHISPER_INFORM",
-            CHAT_MSG_BN_WHISPER = "BN_WHISPER", CHAT_MSG_BN_WHISPER_INFORM = "BN_WHISPER_INFORM",
-        },
+        events = WHISPER_EVENTS,
         onMessage = function(event, sender, bnetAccountID)
             local name
-            if not (issecretvalue and issecretvalue(sender)) and type(sender) == "string" and sender ~= "" then
-                name = sender
-            end
-            battleNet = event == "CHAT_MSG_BN_WHISPER" or event == "CHAT_MSG_BN_WHISPER_INFORM"
-            target = name
-            if battleNet then
-                target = nil
-                if not (issecretvalue and issecretvalue(bnetAccountID)) and type(bnetAccountID) == "number"
-                    and bnetAccountID > 0 and bnetAccountID < math.huge then
-                    target = bnetAccountID
-                end
-            end
+            target, battleNet, name = whisperRecipient(event, sender, bnetAccountID)
             -- Outgoing whispers change the conversation target, not who last whispered us.
             if event == "CHAT_MSG_WHISPER" or event == "CHAT_MSG_BN_WHISPER" then
                 lastIncomingSender = target and name
             end
         end,
-        sendMessage = function(text)
-            if not target then
-                return false, "StackChat: No whisper recipient. Use /w Name message or /r message."
-            end
-            if battleNet then
-                if not BNSendWhisper then return false end
-                return BNSendWhisper(target, text)
-            end
-            return C_ChatInfo.SendChatMessage(text, "WHISPER", nil, target)
-        end,
+        sendMessage = function(text) return sendWhisper(text, target, battleNet) end,
     }
 end
 
@@ -140,7 +150,6 @@ local CHANNELS = {
         events = { CHAT_MSG_CHANNEL = "CHANNEL" }, channelID = function() return TRADE_CHANNEL_ID end,
         getTarget = tradeChannelTarget,
     },
-    createWhisperChannel(),
 }
 
 local function finiteNumber(value, fallback)
@@ -152,7 +161,7 @@ end
 
 local function createChatWindow(channel, layout, options, global, stack, shared)
     local stackRow = { key = channel.key, minHeight = MIN_HEIGHT }
-    local stopEffects, setChatState, renderToast, grip, messages
+    local stopEffects, setChatState, renderToast, grip, messages, resetIdleTimer
     local state = layout.state
     if not CHAT_STATES[state] then
         local minimized = layout.minimized
@@ -194,7 +203,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
     titleHandle:SetSize(title:GetStringWidth(), title:GetStringHeight() + 4)
     local titleGap = 5
 
-    local chatInput, updateInput = addon.CreateChatInput(chatHost, channel, shared,
+    local chatInput, updateInput, destination = addon.CreateChatInput(chatHost, channel, shared,
         function() return state == "minimized" end, function() return available end)
     local buttonBelow
     local function updateTitleVisibility()
@@ -465,8 +474,8 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
     grip:SetScript("OnMouseUp", onMouseUp)
     grip:SetScript("OnHide", stopOwnedDrag)
 
-    for event in pairs(channel.events) do
-        window:RegisterEvent(event)
+    if not channel.transient then
+        for event in pairs(channel.events) do window:RegisterEvent(event) end
     end
     local font, _, flags = ChatFontNormal:GetFont()
     local lineMetrics = window:CreateFontString()
@@ -719,6 +728,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
         placeChat()
         if value ~= "minimized" and updateInput then updateInput() end
         window:SetShown(defaultWindowShown())
+        if value == "minimized" and resetIdleTimer then resetIdleTimer() end
         if window:IsShown() then
             if unread or previous == "minimized" then messages:ScrollToBottom() end
             unread = false
@@ -765,6 +775,21 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
         stopEffects()
     end)
     window:Hide()
+    if channel.transient then
+        local idleTimer
+        resetIdleTimer = function()
+            if idleTimer then idleTimer:Cancel(); idleTimer = nil end
+            if state ~= "minimized" and not window:IsShown() then
+                idleTimer = C_Timer.NewTimer(60 * 60, function()
+                    idleTimer = nil
+                    if not window:IsShown() then setChatState("minimized") end
+                end)
+            end
+        end
+        -- Visibility changes also include temporary Window previews and layout adjustment.
+        window:HookScript("OnShow", resetIdleTimer)
+        window:HookScript("OnHide", resetIdleTimer)
+    end
     local function contentChanged()
         updateBackground()
         stack:Invalidate()
@@ -795,7 +820,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
         for _, event in ipairs(channel.membershipEvents) do window:RegisterEvent(event) end
     end
 
-    window:SetScript("OnEvent", function(_, event, text, sender, _, _, _, _, zoneChannelID, channelIndex, _, _, lineID, guid, bnetAccountID)
+    local function receiveMessage(event, text, sender, _, _, _, _, zoneChannelID, channelIndex, _, _, lineID, guid, bnetAccountID)
         local chatType = channel.events[event]
         if not chatType then
             if channel.membershipEvents then refreshAvailability() end
@@ -805,7 +830,8 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
         if channel.channelID and ((issecretvalue and issecretvalue(zoneChannelID)) or zoneChannelID ~= channel.channelID()) then
             return
         end
-        if not (issecretvalue and issecretvalue(text)) and (type(text) ~= "string" or text == "") then return end
+        if not hasMessageText(text) then return end
+        if resetIdleTimer then resetIdleTimer() end
 
         if channel.onMessage then channel.onMessage(event, sender, bnetAccountID) end
         local colorType
@@ -842,7 +868,8 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
             toastEntries[#toastEntries + 1] = entry
             renderToast()
         end
-    end)
+    end
+    window:SetScript("OnEvent", function(_, ...) receiveMessage(...) end)
 
     local function refreshNames()
         messages:Clear()
@@ -897,9 +924,12 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
     placeChat()
     window:SetShown(defaultWindowShown())
     stack:AddRow(stackRow)
+    if resetIdleTimer then resetIdleTimer() end
     shared.addChat(stackRow)
 
     return {
+        destination = destination,
+        receiveMessage = receiveMessage,
         applyFontSize = function()
             applyFontSize()
             if #toastEntries > 0 then renderToast() end
@@ -924,6 +954,67 @@ local function initializeOptions(options)
     options.windowSeconds = addon.NormalizeVisibilityTimeout(options.windowSeconds)
 end
 
+local function createWhisperRouter(stack, shared, global, category, chatControls)
+    if type(StackChatDB.whisperSettings) ~= "table" then StackChatDB.whisperSettings = {} end
+    local defaults = StackChatDB.whisperSettings
+    initializeOptions(defaults)
+    local conversations, lastIncoming = {}, nil
+    local function getConversation(target, battleNet, name)
+        local key = "unknown"
+        if target and battleNet then
+            key = "bn:" .. target
+        elseif target then
+            local realm = GetNormalizedRealmName and GetNormalizedRealmName()
+            local fullName = target
+            if realm and realm ~= "" and not target:find("-", 1, true) then fullName = target .. "-" .. realm end
+            key = "player:" .. fullName:lower()
+        end
+        if not conversations[key] then
+            local channel = {
+                transient = true, title = target and (name or "Battle.net Whisper") or "Whispers",
+                events = WHISPER_EVENTS, sendType = target and "WHISPER",
+                sendMessage = function(text) return sendWhisper(text, target, battleNet) end,
+            }
+            -- No player names, account IDs, or window state are saved for these rows.
+            local options = setmetatable({}, { __index = defaults })
+            local controls = createChatWindow(channel, { shown = false }, options, global, stack, shared)
+            conversations[key] = controls
+            chatControls[#chatControls + 1] = controls
+        end
+        return conversations[key]
+    end
+
+    addon.RegisterSettings(category, "Whispers", defaults, global, {
+        refreshNames = function()
+            for _, controls in pairs(conversations) do controls.refreshNames() end
+        end,
+        setHiddenMessageMode = function(mode)
+            for _, controls in pairs(conversations) do controls.setHiddenMessageMode(mode) end
+            if mode == "notification" and mode ~= defaults.hiddenMessageMode then
+                defaults.previousNonNotificationMode = defaults.hiddenMessageMode
+            end
+            defaults.hiddenMessageMode = mode
+        end,
+    })
+
+    local receiver = CreateFrame("Frame")
+    for event in pairs(WHISPER_EVENTS) do receiver:RegisterEvent(event) end
+    receiver:SetScript("OnEvent", function(_, event, text, sender, ...)
+        if not hasMessageText(text) then return end
+        -- The eleventh argument after sender is the Battle.net account ID (event argument 13).
+        local target, battleNet, name = whisperRecipient(event, sender, select(11, ...))
+        local controls = getConversation(target, battleNet, name)
+        if event == "CHAT_MSG_WHISPER" or event == "CHAT_MSG_BN_WHISPER" then
+            lastIncoming = controls.destination
+        end
+        controls.receiveMessage(event, text, sender, ...)
+    end)
+    return {
+        reply = function() return lastIncoming end,
+        tell = function(name) return getConversation(name, false, name).destination end,
+    }
+end
+
 local loader = CreateFrame("Frame")
 loader:RegisterEvent("ADDON_LOADED")
 loader:SetScript("OnEvent", function(self, _, loadedAddon)
@@ -938,6 +1029,7 @@ loader:SetScript("OnEvent", function(self, _, loadedAddon)
     if not BUTTON_ANCHORS[global.buttonCorner] then global.buttonCorner = "BELOWLEFT" end
     global.windowSeconds = addon.NormalizeVisibilityTimeout(global.windowSeconds) or DEFAULT_WINDOW_SECONDS
     global.hideStockChat = global.hideStockChat ~= false
+    global.separateWhispers = global.separateWhispers ~= false
 
     local _, defaultSize = ChatFontNormal:GetFont()
     local legacySize = type(StackChatDB.settings) == "table" and StackChatDB.settings.fontSize
@@ -960,7 +1052,9 @@ loader:SetScript("OnEvent", function(self, _, loadedAddon)
             shared.refresh()
         end,
     }, MIN_FONT_SIZE, MAX_FONT_SIZE)
-    for _, channel in ipairs(CHANNELS) do
+    local channels = { unpack(CHANNELS) }
+    if not global.separateWhispers then channels[#channels + 1] = createWhisperChannel() end
+    for _, channel in ipairs(channels) do
         if type(StackChatDB[channel.key]) ~= "table" then StackChatDB[channel.key] = {} end
         if type(StackChatDB[channel.settingsKey]) ~= "table" then StackChatDB[channel.settingsKey] = {} end
         local options = StackChatDB[channel.settingsKey]
@@ -969,6 +1063,10 @@ loader:SetScript("OnEvent", function(self, _, loadedAddon)
         chatControls[#chatControls + 1] = controls
         addon.RegisterSettings(category, channel.title, options, global, controls)
     end
+    local whispers
+    if global.separateWhispers then
+        whispers = createWhisperRouter(stack, shared, global, category, chatControls)
+    end
     stack:Start()
-    addon.RegisterChatInputBindings(global)
+    addon.RegisterChatInputBindings(global, whispers)
 end)

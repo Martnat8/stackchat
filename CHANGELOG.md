@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Open whispers in separate, session-only chats by default and minimize them after 60 minutes hidden without new whispers. Turn this off in StackChat settings to keep one Whispers chat.
 ## [0.1.0b3] - 2026-12-06
 
 - Shift-click a character name to see their name, level, class, guild in angle brackets, and location in the originating chat.

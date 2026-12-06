@@ -91,7 +91,12 @@ function addon.RegisterGlobalSettings(addonName, options, controls, minSize, max
         options.hideStockChat = not not self:GetChecked()
         controls.setStockChatHidden(options.hideStockChat)
     end)
-    local font, refreshFont = addStepper(panel, hideStockChat, "Font size", function() return options.fontSize end,
+    local separateWhispers = addCheckButton(panel, hideStockChat, "Separate whispers by player (requires UI reload)")
+    separateWhispers:SetChecked(options.separateWhispers)
+    separateWhispers:SetScript("OnClick", function(self)
+        options.separateWhispers = not not self:GetChecked()
+    end)
+    local font, refreshFont = addStepper(panel, separateWhispers, "Font size", function() return options.fontSize end,
         function(value)
             options.fontSize = value
             controls.applyFontSize()
@@ -112,6 +117,7 @@ function addon.RegisterGlobalSettings(addonName, options, controls, minSize, max
     hideStockChat:SetChecked(options.hideStockChat)
     panel:SetScript("OnShow", function()
         hideStockChat:SetChecked(options.hideStockChat)
+        separateWhispers:SetChecked(options.separateWhispers)
         refreshFont()
         timeout:SignalUpdate()
     end)

@@ -973,7 +973,7 @@ do
     end
     function SetItemRef(payload, text, button, frame) nativeClick = {payload, text, button, frame} end
     ChatFrameUtil = { SendTellWithMessage = function(...) nativeTell = {...} end }
-    initialize({global = {hideStockChat = false}, settings = {showLastNames = false}})
+    initialize({global = {hideStockChat = false, separateWhispers = false}, settings = {showLastNames = false}})
     local localWindow, whispers, sharedToast
     for _, f in ipairs(frames) do
         if f.events.CHAT_MSG_SAY then localWindow = f end
@@ -1148,10 +1148,132 @@ do
     end
 end
 
--- Whispers have their own history and can reply to player or Battle.net contacts.
+-- Separate whispers start empty and expire only after an uninterrupted hour hidden and idle.
+do
+    local oldTimer, oldUtil, oldRealm = C_Timer, ChatFrameUtil, GetNormalizedRealmName
+    local timers = {}
+    C_Timer = { NewTimer = function(delay, callback)
+        local timer = { time = now + delay, callback = callback, Cancel = function(self) self.cancelled = true end }
+        timers[#timers + 1] = timer
+        return timer
+    end }
+    local function advance(seconds)
+        now = now + seconds
+        for _, timer in ipairs(timers) do
+            if not timer.cancelled and timer.time <= now then
+                timer.cancelled = true
+                timer.callback()
+            end
+        end
+    end
+    ChatFrameUtil = { SendTellWithMessage = function() error('unexpected native tell') end }
+    GetNormalizedRealmName = function() return 'Realm' end
+    local db = {}
+    initialize(db)
+    local function emit(event, text, sender, accountID)
+        for _, f in ipairs(frames) do
+            if f.events[event] then
+                f:fire('OnEvent', event, text, sender, nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,accountID)
+            end
+        end
+    end
+    local function findConversation(title)
+        for _, f in ipairs(frames) do
+            if f.parts[1] and f.parts[1]:GetText() == title and f:GetParent() and f.parent.kind == 'Button' then
+                local button, host = f.parent, f.parent.parent
+                for _, window in ipairs(frames) do
+                    if window.parent == host and window.scripts.OnEvent then return window, button end
+                end
+            end
+        end
+    end
+    local openChat, toggle
+    for _, f in ipairs(frames) do
+        if f.name == 'StackChatOpenChatButton' then openChat = f end
+        if f.kind == 'DropdownButton' and f.parent.parts[1] and f.parent.parts[1].text == 'Shared' then dropdown = f end
+        if f.scripts.OnUpdate and f.parent == UIParent then driver = f end
+        for _, part in ipairs(f.parts) do
+            if part:GetText():find('Separate whispers by player', 1, true) then toggle = part.points.LEFT[1] end
+        end
+    end
+    assert(toggle:GetChecked() and not db.whisperChat and not findConversation('Whispers') and #timers == 0)
+    local initialFrames = #frames
+    emit('CHAT_MSG_WHISPER', '', 'Ignored')
+    assert(#frames == initialFrames, 'empty events must not create a chat')
+
+    emit('CHAT_MSG_WHISPER', 'hello', 'John Tauren'); tick()
+    local john, button = findConversation('John Tauren')
+    assert(john and button:IsVisible() and not john:IsVisible() and offset(john), 'a new chat must join the stack hidden')
+    local toast
+    for _, f in ipairs(frames) do if f.parent == john.parent and f.hyperlinks then toast = f end end
+    assert(toast:IsVisible() and toast.parts[1]:GetText():find('hello', 1, true), 'first whisper should be a notification')
+    local composer, history = child(john.parent, 'EditBox'), child(john, 'ScrollingMessageFrame')
+    openChat:fire('OnClick', 'MiddleButton')
+    assert(composer:IsVisible() and composer:HasFocus() and not john:IsVisible())
+    composer:SetText('hello back'); composer:fire('OnEnterPressed')
+    assert(sent[#sent][1] == 'hello back' and sent[#sent][2] == 'WHISPER' and sent[#sent][4] == 'John Tauren')
+    emit('CHAT_MSG_WHISPER_INFORM', 'hello back', 'John Tauren-Realm')
+    assert(not findConversation('John Tauren-Realm'), 'same-realm aliases should not create a second chat')
+    click(button)
+    assert(john:IsVisible() and #history.messages == 2 and history.messages[1]:find('hello', 1, true)
+        and history.messages[2]:find('hello back', 1, true))
+    advance(3600)
+    assert(john:IsVisible(), 'a visible conversation must not minimize')
+    click(button); advance(3599)
+    assert(button:IsVisible() and not john:IsVisible(), 'the full hour starts when the chat is hidden')
+    advance(1)
+    assert(not button:IsVisible(), 'the idle hidden chat must minimize at one hour')
+    pickChat('John Tauren')
+    assert(john:IsVisible() and #history.messages == 2, 'Shared should restore the original history')
+
+    ChatFrameUtil.SendTellWithMessage('Jane Moonglade-Realm', 'hi Jane')
+    local jane, janeButton = findConversation('Jane Moonglade-Realm')
+    local janeComposer = child(jane.parent, 'EditBox')
+    assert(janeComposer:HasFocus() and janeComposer:GetText() == 'hi Jane' and not jane:IsVisible())
+    janeComposer:fire('OnEnterPressed')
+    assert(sent[#sent][4] == 'Jane Moonglade-Realm')
+    emit('CHAT_MSG_WHISPER_INFORM', 'hi Jane', 'Jane Moonglade-Realm')
+    openChat:fire('OnClick', 'MiddleButton')
+    assert(composer:HasFocus(), 'outgoing whispers must not change the last incoming conversation')
+    composer:fire('OnEscapePressed')
+    advance(3599); emit('CHAT_MSG_WHISPER', 'hi too', 'Jane Moonglade-Realm')
+    advance(3599)
+    assert(janeButton:IsVisible(), 'incoming activity must restart the timer')
+    emit('CHAT_MSG_WHISPER_INFORM', 'bye', 'Jane Moonglade-Realm')
+    advance(3599)
+    assert(janeButton:IsVisible(), 'outgoing activity must restart the timer')
+    advance(1)
+    assert(not janeButton:IsVisible() and john:IsVisible() and #history.messages == 2,
+        'conversations must keep independent timers and history')
+
+    -- Reply through the typed shortcut as well, using the Battle.net account rather than a character name.
+    local oldBNSend, bnSent = BNSendWhisper
+    BNSendWhisper = function(id, text) bnSent = {id, text} end
+    emit('CHAT_MSG_BN_WHISPER', 'BN hello', 'Battle.net Friend', 42)
+    local bn = findConversation('Battle.net Friend')
+    local bnComposer = child(bn.parent, 'EditBox')
+    openChat:fire('OnClick', 'RightButton')
+    local slashBox
+    for _, f in ipairs(frames) do if f.kind == 'EditBox' and f:HasFocus() then slashBox = f end end
+    slashBox:SetText('/r'); slashBox:fire('OnEnterPressed')
+    assert(bnComposer:HasFocus() and not bn:IsVisible())
+    bnComposer:SetText('BN reply'); bnComposer:fire('OnEnterPressed')
+    assert(bnSent[1] == 42 and bnSent[2] == 'BN reply')
+    emit('CHAT_MSG_BN_WHISPER_INFORM', 'BN reply', 'Renamed Friend', 42)
+    assert(not findConversation('Renamed Friend') and #child(bn, 'ScrollingMessageFrame').messages == 2)
+    BNSendWhisper = oldBNSend
+    toggle:SetChecked(false); toggle:fire('OnClick')
+    assert(db.global.separateWhispers == false)
+    initialize(db)
+    local collective = findConversation('Whispers')
+    assert(collective:IsVisible() and not findConversation('John Tauren') and not findConversation('Jane Moonglade-Realm'))
+    C_Timer, ChatFrameUtil, GetNormalizedRealmName = oldTimer, oldUtil, oldRealm
+end
+
+-- The optional collective Whispers chat keeps its original history and reply behavior.
 do
     inParty, inGuild = true, true
-    local whisperDB = { systemSettings = { hiddenMessageMode = 'none' } }
+    local whisperDB = { global = { separateWhispers = false }, systemSettings = { hiddenMessageMode = 'none' } }
     initialize(whisperDB)
     local whispers, systemChat, composer, localComposer, guildComposer, partyComposer, sharedComposer, openChat, sharedToast
     for _, f in ipairs(frames) do
@@ -1328,7 +1450,7 @@ do
         SendTellWithMessage = function(...) nativeCall = {...}; return 'native' end,
         SendTell = function(name, chatFrame) return ChatFrameUtil.SendTellWithMessage(name, '', chatFrame) end,
     }
-    local db = { global = { hideStockChat = true } }
+    local db = { global = { hideStockChat = true, separateWhispers = false } }
     initialize(db)
     local whispers, composer, sharedComposer, localComposer, openChat
     for _, f in ipairs(frames) do

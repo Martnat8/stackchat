@@ -10,6 +10,11 @@ Extract a release ZIP into `Interface/AddOns` so the manifest is at `Interface/A
 
 StackChat replaces BetterChat. Exit WoW before upgrading and remove the old `Interface/AddOns/BetterChat` folder so both addons don't run at once. To keep your layout and settings, back up `WTF/Account/<account>/SavedVariables/BetterChat.lua`, copy it to `StackChat.lua` in the same directory, and change the top-level assignment from `BetterChatDB =` to `StackChatDB =`. Do not overwrite an existing `StackChat.lua` unless you intend to replace those settings. WoW does not automatically load saved settings from the old addon's file.
 
+## Whispers
+
+StackChat starts with no whisper windows in separate-chat mode. Incoming whispers create a conversation for that player and show a notification without opening the history window. Press **R** (the default Reply binding) to type a reply in that conversation. Click its chat button to show or hide its history.
+
+A conversation moves to **Shared** after 60 minutes hidden without a whisper sent or received. Visible conversations stay open. Separate conversations are not saved across UI reloads or game sessions. To use one collective **Whispers** chat instead, turn off **Separate whispers by player** in StackChat settings and reload the UI.
 ## Development and releases
 
 Run `nix develop` for Node.js, Lua 5.1, and workflow linting. Run `node --test scripts/*.test.mjs`, `node scripts/check-version.mjs`, and `lua tests/minimized.lua` before opening a PR. Every commit must update `CHANGELOG.md`; keep version metadata unchanged in PRs after the initial versioning adoption.

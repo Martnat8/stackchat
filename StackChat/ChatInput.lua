@@ -159,16 +159,25 @@ end
 local function routeCommand(input, text)
     local command = text:lower()
     local route = commandRoutes[command] or commandRoutes[(command:gsub(" $", ""))]
-    if not route or not route.destination.isAvailable() then return false end
+    if not route then return false end
+    local destination = route.destination
+    if route.getDestination then
+        destination = route.getDestination()
+        if not destination then
+            showError("StackChat: No incoming whisper to reply to. Use /w Name message.")
+            return true
+        end
+    end
+    if not destination.isAvailable() then return false end
     local prefix, errorText = route.prefix
     if type(prefix) == "function" then
         prefix, errorText = prefix()
-    elseif input and targets[input] == route.destination and prefix ~= "" then
+    elseif input and targets[input] == destination and prefix ~= "" then
         -- A fixed nonempty prefix is already present in the destination box.
         return false
     end
     if prefix then
-        openInput(route.destination, prefix, #prefix)
+        openInput(destination, prefix, #prefix)
     elseif errorText then
         showError(errorText)
     end
@@ -281,27 +290,34 @@ function addon.CreateChatInput(layoutFrame, channel, shared, isMinimized, isAvai
             openInput(destination, activeInput:GetText(), activeInput:GetCursorPosition())
         end
     end
-    return input, updateInput
+    return input, updateInput, destination
 end
-function addon.RegisterChatInputBindings(options)
+function addon.RegisterChatInputBindings(options, whispers)
     -- The first registered destination is Local, the default for Enter and /.
     local defaultDestination = destinations[1]
     if not defaultDestination then return end
+    if whispers then commandRoutes["/r"] = { getDestination = whispers.reply, prefix = "" } end
     if ChatFrameUtil then
         wrapLinkInsertion(ChatFrameUtil, "InsertLink")
         local sendTellWithMessage = ChatFrameUtil.SendTellWithMessage
         local whisper = commandRoutes["/w"]
-        if whisper and type(sendTellWithMessage) == "function" then
+        if (whisper or whispers) and type(sendTellWithMessage) == "function" then
             -- Group Finder and other player menus call SendTell, which delegates here.
             -- Bypass stock edit-box activation while the stock chat is hidden.
             ChatFrameUtil.SendTellWithMessage = function(name, message, chatFrame, ...)
-                local destination = whisper.destination
-                if options.hideStockChat and destination.isAvailable()
-                    and not (issecretvalue and (issecretvalue(name) or issecretvalue(message)))
+                if options.hideStockChat and not (issecretvalue and (issecretvalue(name) or issecretvalue(message)))
                     and type(name) == "string" and name ~= "" and type(message) == "string" then
-                    local draft = (SLASH_WHISPER1 or "/w") .. " " .. name .. " " .. message
-                    openInput(destination, draft, #draft)
-                    return
+                    local destination, draft
+                    if whispers then
+                        destination, draft = whispers.tell(name), message
+                    else
+                        destination = whisper.destination
+                        draft = (SLASH_WHISPER1 or "/w") .. " " .. name .. " " .. message
+                    end
+                    if destination and destination.isAvailable() then
+                        openInput(destination, draft, #draft)
+                        return
+                    end
                 end
                 -- A StackChat menu owner has no stock edit box to activate.
                 if chatLinkFrames[chatFrame] then chatFrame = nil end
