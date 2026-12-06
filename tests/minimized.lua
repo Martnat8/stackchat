@@ -39,6 +39,7 @@ end
 local x, y = 0, 0
 local now = 100
 function GetTime() return now end
+date, time = os.date, os.time
 local function advanceToast(toast, delta, incoming)
     now = now + delta
     if incoming then incoming() end
@@ -120,7 +121,15 @@ local function widget(kind, name, parent)
     function f:GetText() return self.text end
     function f:GetTextColor() return unpack(rawget(self, 'color') or { 1, .8, .4 }) end
     function f:SetTextColor(...) self.color = { ... } end
-    function f:AddMessage(t, ...) table.insert(self.messages, t); self.messageColor = { ... } end
+    function f:AddMessage(t, ...)
+        table.insert(self.messages, t); self.messageColor = { ... }
+        if self.maxLines and #self.messages > self.maxLines then table.remove(self.messages, 1) end
+    end
+    function f:Clear() self.messages = {} end
+    function f:SetMaxLines(limit)
+        self.maxLines = limit
+        while #self.messages > limit do table.remove(self.messages, 1) end
+    end
     function f:SetCursorPosition(n) self.cursor = n end
     function f:GetCursorPosition() return math.min(rawget(self, 'cursor') or #self.text, #self.text) end
     function f:SetFocus() self.focused = true; self:fire('OnEditFocusGained') end
@@ -386,7 +395,7 @@ localInput:fire('OnTabPressed') -- Guild
 local guildInput = child(guild.parent, 'EditBox'); assert(guildInput.shown)
 guildInput:fire('OnTabPressed') -- Party
 local partyInput
-for _, f in ipairs(frames) do if f.kind == 'EditBox' and f.shown then partyInput = f end end
+for _, f in ipairs(frames) do if f.kind == 'EditBox' and f:HasFocus() then partyInput = f end end
 assert(partyInput ~= input); partyInput:fire('OnTabPressed') -- General
 assert(input.shown and input:GetText() == 'draft' and input:GetCursorPosition() == 2)
 input:fire('OnTabPressed') -- Trade, same edit box
@@ -1148,6 +1157,338 @@ do
     end
 end
 
+-- Persisted scrollback is throttled, bounded, scoped, and folded into the history only on first view.
+do
+    local oldGroup, oldGuild = inParty, inGuild
+    inParty, inGuild = true, true
+    local oldTimer, oldGUID, oldClub, oldBattleNet = C_Timer, UnitGUID, C_Club, C_BattleNet
+    local oldDate, oldLocale, oldMonths, oldNow, oldSecret = date, GetLocale, CALENDAR_FULLDATE_MONTH_NAMES, now, issecretvalue
+    local timers, today, guildID, character = {}, '261206', 'guild-one', 'Player-A'
+    local locale = 'enUS'
+    local function schedule(delay, callback)
+        local timer = { at = now + delay, callback = callback, Cancel = function(self) self.cancelled = true end }
+        timers[#timers + 1] = timer
+        return timer
+    end
+    C_Timer = { After = schedule, NewTimer = schedule }
+    function UnitGUID(unit) assert(unit == 'player'); return character end
+    C_Club = { GetGuildClubId = function() return guildID end }
+    C_BattleNet = { GetAccountInfoByID = function(id)
+        if id == 41 or id == 42 then return { battleTag = 'StableFriend#1234' } end
+    end }
+    date = function(format, ...)
+        if format == '%y%m%d' then return today end
+        return os.date(format, ...)
+    end
+    GetLocale = function() return locale end
+    CALENDAR_FULLDATE_MONTH_NAMES = { [12] = 'décembre' }
+    issecretvalue = function(value) return value == 'restricted' end
+    local function advance(seconds)
+        now = now + seconds
+        for _, timer in ipairs(timers) do
+            if not timer.cancelled and timer.at <= now then
+                timer.cancelled = true
+                timer.callback()
+            end
+        end
+    end
+    local function emit(event, text, sender, accountID)
+        for _, f in ipairs(frames) do
+            if f.events[event] then
+                f:fire('OnEvent', event, text, sender, nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,accountID)
+            end
+        end
+    end
+    local function historyFor(event)
+        for _, f in ipairs(frames) do if f.events[event] then return child(f, 'ScrollingMessageFrame'), f end end
+    end
+    local function conversation(title)
+        for _, f in ipairs(frames) do
+            if f:GetParent() and f.parent.kind == 'Button' and f.parts[1] and f.parts[1]:GetText() == title then
+                for _, frame in ipairs(frames) do
+                    if frame.parent == f.parent.parent and frame.scripts.OnEvent then
+                        return child(frame, 'ScrollingMessageFrame'), frame, f.parent
+                    end
+                end
+            end
+        end
+    end
+    local function settings(title)
+        for _, panel in ipairs(frames) do
+            if not panel:GetParent() and panel.parts[1] and panel.parts[1]:GetText() == title then
+                local enabled
+                for _, part in ipairs(panel.parts) do
+                    if part:GetText() == 'Save scrollback between sessions' then enabled = part.points.LEFT[1] end
+                end
+                return enabled, child(panel, 'EditBox')
+            end
+        end
+    end
+    local function setLimit(title, value)
+        local enabled, limit = settings(title)
+        assert(enabled:GetChecked() and limit:IsEnabled())
+        limit:SetText(tostring(value)); limit:fire('OnEnterPressed')
+    end
+    local function showFromShared(window, title)
+        if window:IsVisible() then return end
+        for _, f in ipairs(frames) do
+            if f.kind == 'DropdownButton' and f.parent.parts[1] and f.parent.parts[1]:GetText() == 'Shared' then
+                click(f)
+                local restore = menuAction(title, 1, notificationsIndex() - 2)
+                f:CloseMenu()
+                restore()
+                assert(window:IsVisible())
+                return
+            end
+        end
+        error('Shared dropdown missing')
+    end
+    local function contains(frame, ...)
+        local expected = {...}
+        assert(#frame.messages == #expected, table.concat(frame.messages, ' | '))
+        for i, text in ipairs(expected) do assert(frame.messages[i]:find(text, 1, true), frame.messages[i]) end
+    end
+    local db = { guildSettings = { hiddenMessageMode = 'none' },
+        guildChat = { shown = false }, partyChat = { shown = false }, localChat = { shown = false } }
+    initialize(db)
+    local saved = db.scrollback
+    assert(next(saved) == nil and not conversation('John'))
+    for _, title in ipairs({'Guild', 'Party', 'Loot', 'Whispers'}) do
+        local enabled, limit = settings(title)
+        assert(enabled:GetChecked() and limit:GetText() == '50')
+    end
+    for _, title in ipairs({'Local', 'System Messages', 'General', 'Trade'}) do
+        local enabled, limit = settings(title)
+        assert(not enabled:GetChecked() and not limit:IsEnabled() and limit:GetText() == '50')
+    end
+    emit('CHAT_MSG_GUILD', 'A-guild-1', 'Sender')
+    local guildEntries = saved.guildSettings.chats['guild-one']
+    local sessionA = guildEntries[1].session
+    assert(guildEntries[1].date == 261206 and sessionA:match('^[A-Za-z0-9]+$') and #sessionA == 6)
+    emit('CHAT_MSG_GUILD', 'A-guild-2', 'Sender')
+    emit('CHAT_MSG_GUILD', 'restricted', 'Sender')
+    emit('CHAT_MSG_GUILD', 'restricted sender must not save', 'restricted')
+    emit('CHAT_MSG_PARTY', 'A-party', 'Sender')
+    emit('CHAT_MSG_LOOT', 'A-loot')
+    emit('CHAT_MSG_SAY', 'A-local-disabled', 'Sender')
+    emit('CHAT_MSG_WHISPER', 'John-old', 'John')
+    emit('CHAT_MSG_WHISPER', 'John-first', 'John')
+    emit('CHAT_MSG_WHISPER_INFORM', 'John-second', 'John')
+    emit('CHAT_MSG_WHISPER', 'Jane-old', 'Jane')
+    emit('CHAT_MSG_WHISPER', 'Jane-first', 'Jane')
+    emit('CHAT_MSG_WHISPER', 'Jane-second', 'Jane')
+    emit('CHAT_MSG_BN_WHISPER', 'A-BNet', 'Display Friend', 41)
+    emit('CHAT_MSG_BN_WHISPER', 'A-no-stable-ID', 'Anonymous', 99)
+    assert(#guildEntries == 1 and not saved.partySettings and not saved.lootSettings and not saved.whisperSettings)
+    advance(.99)
+    assert(#saved.guildSettings.chats['guild-one'] == 1 and not saved.partySettings, 'no intermediate saved-variable writes')
+    advance(.01)
+    assert(#saved.guildSettings.chats['guild-one'] == 2 and not saved.settings)
+    assert(#saved.whisperSettings.chats['Player-A/player:john'] == 3)
+    local count = 0
+    for _ in pairs(saved.whisperSettings.chats) do count = count + 1 end
+    assert(count == 3, 'do not save unverified Battle.net identities')
+    local localEnabled = settings('Local')
+    localEnabled:SetChecked(true); localEnabled:fire('OnClick')
+    emit('CHAT_MSG_SAY', 'A-local-enabled', 'Sender')
+    setLimit('Whispers', 2)
+    setLimit('Whispers', 0)
+    assert(db.whisperSettings.scrollbackLimit == 2)
+    advance(1)
+    assert(saved.settings.chats['Player-A/localChat'][1].text == 'A-local-enabled')
+    for _, name in ipairs({'john', 'jane'}) do
+        local entries = saved.whisperSettings.chats['Player-A/player:' .. name]
+        assert(#entries == 2 and entries[1].text:match('first$') and entries[2].text:match('second$'))
+    end
+
+    -- A different character in the same guild sees the guild scrollback, but not any private history.
+    character = 'Player-B'
+    local reads = 0
+    guildEntries = saved.guildSettings.chats['guild-one']
+    local watched = guildEntries[1]
+    guildEntries[1] = setmetatable({}, { __index = function(_, key) reads = reads + 1; return watched[key] end })
+    initialize(db)
+    assert(not conversation('John') and reads == 0, 'hidden histories must not be formatted on startup')
+    local guildHistory, guildWindow = historyFor('CHAT_MSG_GUILD')
+    local partyHistory, partyWindow = historyFor('CHAT_MSG_PARTY')
+    local lootHistory, lootWindow = historyFor('CHAT_MSG_LOOT')
+    local localHistory, localWindow = historyFor('CHAT_MSG_SAY')
+    emit('CHAT_MSG_GUILD', 'B-guild-evening', 'Sender')
+    contains(guildHistory, 'B-guild-evening')
+    assert(reads == 0, 'receiving in a hidden chat must not load old history')
+    click(chatButton(guildWindow))
+    contains(guildHistory, 'A-guild-1', 'A-guild-2', '---', 'B-guild-evening')
+    assert(reads > 0 and guildHistory.messages[3] == '---')
+    local nextSession = saved.guildSettings.chats['guild-one'][3].session
+    assert(nextSession ~= sessionA)
+    click(chatButton(partyWindow)); click(chatButton(localWindow))
+    showFromShared(lootWindow, 'Loot')
+    contains(partyHistory); contains(lootHistory); contains(localHistory)
+    emit('CHAT_MSG_PARTY', 'B-party', 'Sender'); emit('CHAT_MSG_LOOT', 'B-loot')
+    emit('CHAT_MSG_WHISPER', 'B-John', 'John')
+    local johnHistory, _, johnButton = conversation('John')
+    click(johnButton)
+    contains(johnHistory, 'B-John')
+    today = '261207'
+    emit('CHAT_MSG_GUILD', 'B-guild-morning', 'Sender')
+    advance(1)
+    contains(guildHistory, 'A-guild-1', 'A-guild-2', '---', 'B-guild-evening', 'B-guild-morning')
+    assert(saved.guildSettings.chats['guild-one'][4].session == nextSession)
+    assert(saved.partySettings.chats['Player-B/partyChat'][1].text == 'B-party')
+    assert(saved.lootSettings.chats['Player-B/lootChat'][1].text == 'B-loot')
+    saved.guildSettings.chats['guild-one'][1] = watched
+
+    -- Reload the first character into an already-open guild chat, with club identity not yet available.
+    character, today, guildID = 'Player-A', '261208', nil
+    initialize(db)
+    guildHistory, guildWindow = historyFor('CHAT_MSG_GUILD')
+    assert(guildWindow:IsVisible())
+    contains(guildHistory)
+    guildID = 'guild-one'
+    emit('INITIAL_CLUBS_LOADED')
+    contains(guildHistory, 'A-guild-1', 'A-guild-2', '---', 'B-guild-evening', 'B-guild-morning')
+    emit('CHAT_MSG_GUILD', 'A-guild-today', 'Sender')
+    assert(guildHistory.messages[6] == '--- Dec 8 2026')
+    locale = 'frFR'
+    partyHistory, partyWindow = historyFor('CHAT_MSG_PARTY')
+    if not partyWindow:IsVisible() then click(chatButton(partyWindow)) end
+    emit('CHAT_MSG_PARTY', 'A-party-new', 'Sender')
+    assert(partyHistory.messages[1]:find('A-party', 1, true) and partyHistory.messages[2] == '--- 8 décembre 2026')
+    lootHistory, lootWindow = historyFor('CHAT_MSG_LOOT')
+    showFromShared(lootWindow, 'Loot')
+    contains(lootHistory, 'A-loot')
+    emit('CHAT_MSG_WHISPER', 'A-John-new', 'John')
+    johnHistory, _, johnButton = conversation('John')
+    click(johnButton)
+    contains(johnHistory, 'John-second', '--- 8 décembre 2026', 'A-John-new')
+    emit('CHAT_MSG_BN_WHISPER', 'A-BNet-new', 'New Display Friend', 42)
+    local bnHistory, _, bnButton = conversation('Display Friend')
+    assert(not conversation('New Display Friend'), 'a different event account ID must reuse the restored chat')
+    click(bnButton)
+    contains(bnHistory, 'A-BNet', '--- 8 décembre 2026', 'A-BNet-new')
+
+    guildID = 'guild-two'
+    emit('PLAYER_GUILD_UPDATE')
+    contains(guildHistory)
+    emit('CHAT_MSG_GUILD', 'Other guild', 'Sender')
+    contains(guildHistory, 'Other guild')
+    advance(1)
+    assert(saved.guildSettings.chats['guild-two'][1].text == 'Other guild')
+    assert(#saved.guildSettings.chats['guild-one'] == 5)
+    guildID = 'guild-one'; emit('PLAYER_GUILD_UPDATE')
+    assert(guildHistory.messages[#guildHistory.messages]:find('A-guild-today', 1, true), 'same-session guild history is restored')
+    guildID = 'guild-two'; emit('PLAYER_GUILD_UPDATE')
+    contains(guildHistory, 'Other guild')
+
+    for i = 1, 5 do emit('CHAT_MSG_WHISPER', 'burst ' .. i, 'John') end
+    advance(1)
+    local latest = saved.whisperSettings.chats['Player-A/player:john']
+    assert(#latest == 2 and latest[1].text == 'burst 4' and latest[2].text == 'burst 5')
+    local whisperEnabled = settings('Whispers')
+    whisperEnabled:SetChecked(false); whisperEnabled:fire('OnClick')
+    emit('CHAT_MSG_WHISPER', 'disabled', 'John')
+    advance(1)
+    assert(not saved.whisperSettings, 'disabling whispers clears all stored conversations, even inactive ones')
+
+    initialize(db)
+    assert(conversation('John'), 'disabling scrollback does not discard a saved window')
+    contains((conversation('John')))
+
+    -- Upgrade from a build with saved scrollback but no whisper-window roster.
+    local reads = 0
+    local legacyEntry = { sender = 'Legacy Contact', chatType = 'WHISPER', session = 'legacy', date = 261207 }
+    setmetatable(legacyEntry, { __index = function(_, key)
+        if key == 'text' then reads = reads + 1; return 'old history' end
+    end })
+    local layouts = { scrollback = { whisperSettings = { limit = 50, chats = {
+        ['Player-Layout/player:legacy contact'] = { legacyEntry },
+        ['Player-Alt/player:alt contact'] = { { sender = 'Alt Contact', text = 'alt history', chatType = 'WHISPER',
+            session = 'legacy', date = 261207 } },
+    } } } }
+    character = nil -- ADDON_LOADED may run before WoW exposes the player's GUID.
+    initialize(layouts)
+    assert(not conversation('Legacy Contact'))
+    character = 'Player-Layout'
+    emit('PLAYER_ENTERING_WORLD')
+    local legacyHistory, legacyWindow, legacyButton = conversation('Legacy Contact')
+    assert(legacyButton:IsVisible() and not legacyWindow:IsVisible() and reads == 0)
+    assert(not conversation('Alt Contact'))
+    click(legacyButton)
+    contains(legacyHistory, 'old history')
+    assert(reads > 0)
+    -- Replace the probe with an ordinary entry before writing further history.
+    legacyEntry.text = 'old history'
+
+    emit('CHAT_MSG_WHISPER', 'floated history', 'Floating Contact')
+    emit('CHAT_MSG_WHISPER', 'minimized history', 'Shared Contact')
+    emit('CHAT_MSG_BN_WHISPER', 'hidden history', 'Battle.net Contact', 41)
+    local _, floatWindow, floatButton = conversation('Floating Contact')
+    local _, minWindow, minButton = conversation('Shared Contact')
+    contextAction(floatButton, 'Undock')
+    click(floatButton)
+    contextAction(minButton, 'Minimize')
+    contextAction(legacyButton, 'Unlock')
+    x, y = 0, 200; pressLeft(legacyButton); y = 800; releaseLeft(legacyButton)
+    contextAction(legacyButton, 'Lock')
+    local _, localRow = historyFor('CHAT_MSG_SAY')
+    assert(offset(legacyWindow) > offset(localRow), 'dragging should place this conversation above Local')
+    local floating = placementOf(floatWindow)
+    local titleHandle = child(floatButton, 'Frame')
+    titleHandle:fire('OnMouseDown', 'LeftButton')
+    floating:ClearAllPoints(); floating:SetPoint('TOPLEFT', UIParent, 'TOPLEFT', 525, -100)
+    titleHandle:fire('OnMouseUp', 'LeftButton')
+    advance(1)
+
+    initialize(layouts)
+    legacyHistory, legacyWindow, legacyButton = conversation('Legacy Contact')
+    assert(legacyWindow:IsVisible(), 'restore the open docked conversation')
+    contains(legacyHistory, 'old history')
+    _, localRow = historyFor('CHAT_MSG_SAY')
+    assert(offset(legacyWindow) > offset(localRow), 'restore the dragged whisper order')
+    local floatHistory, restoredFloat = conversation('Floating Contact')
+    assert(restoredFloat:IsVisible() and placementOf(restoredFloat).points.TOPLEFT[3] == 525)
+    contains(floatHistory, 'floated history')
+    local minHistory, restoredMin, restoredMinButton = conversation('Shared Contact')
+    assert(not restoredMinButton:IsVisible() and #minHistory.messages == 0)
+    showFromShared(restoredMin, 'Shared Contact')
+    contains(minHistory, 'minimized history')
+    local battleHistory, battleWindow, battleButton = conversation('Battle.net Contact')
+    assert(battleButton:IsVisible() and not battleWindow:IsVisible() and #battleHistory.messages == 0)
+    click(battleButton)
+    contains(battleHistory, 'hidden history')
+
+    -- Reply to a restored Battle.net contact without needing another incoming whisper.
+    local oldBNCount, oldBNSend = BNGetNumFriends, BNSendWhisper
+    BNGetNumFriends = function() return 1 end
+    C_BattleNet.GetFriendAccountInfo = function(index)
+        assert(index == 1)
+        return { battleTag = 'StableFriend#1234', bnetAccountID = 42 }
+    end
+    local recipient
+    BNSendWhisper = function(id) recipient = id end
+    for _, f in ipairs(frames) do
+        if f.name == 'StackChatOpenChatButton' then f:fire('OnClick', 'LeftButton'); break end
+    end
+    local battleInput = child(battleWindow.parent, 'EditBox')
+    for _ = 1, 16 do
+        if battleInput:HasFocus() then break end
+        for _, f in ipairs(frames) do
+            if f.kind == 'EditBox' and f:HasFocus() then f:fire('OnTabPressed'); break end
+        end
+    end
+    assert(battleInput:HasFocus())
+    battleInput:SetText('restored reply'); battleInput:fire('OnEnterPressed')
+    assert(recipient == 42, 'resolve the current account ID, not the ID from the previous session')
+    BNGetNumFriends, BNSendWhisper = oldBNCount, oldBNSend
+
+    character = 'Player-Alt'
+    initialize(layouts)
+    assert(conversation('Alt Contact') and not conversation('Legacy Contact') and not conversation('Battle.net Contact'))
+    inParty, inGuild = oldGroup, oldGuild
+    C_Timer, UnitGUID, C_Club, C_BattleNet = oldTimer, oldGUID, oldClub, oldBattleNet
+    date, GetLocale, CALENDAR_FULLDATE_MONTH_NAMES, now, issecretvalue = oldDate, oldLocale, oldMonths, oldNow, oldSecret
+end
+
 -- Separate whispers start empty and expire only after an uninterrupted hour hidden and idle.
 do
     local oldTimer, oldUtil, oldRealm = C_Timer, ChatFrameUtil, GetNormalizedRealmName
@@ -1631,4 +1972,4 @@ do
     assert(not findToggle():GetChecked() and ChatFrame1:IsVisible(), 'opt-out must survive reload')
 end
 
-print('PASS: item links, icon-only buttons, short titles, chat backdrops and fades, stock visibility, timeouts, loot, membership, whispers, Shared timing, chat states and composer')
+print('PASS: item links, icon-only buttons, short titles, chat backdrops and fades, stock visibility, timeouts, loot, membership, whispers, restored whisper windows, persisted scrollback, Shared timing, chat states and composer')

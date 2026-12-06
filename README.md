@@ -12,9 +12,18 @@ StackChat replaces BetterChat. Exit WoW before upgrading and remove the old `Int
 
 ## Whispers
 
-StackChat starts with no whisper windows in separate-chat mode. Incoming whispers create a conversation for that player and show a notification without opening the history window. Press **R** (the default Reply binding) to type a reply in that conversation. Click its chat button to show or hide its history.
+In separate-chat mode, StackChat starts with no whisper windows if the character has no saved conversations. Incoming whispers create a conversation for that player and show a notification without opening the history window. Press **R** (the default Reply binding) to type a reply in that conversation. Click its chat button to show or hide its history.
 
-A conversation moves to **Shared** after 60 minutes hidden without a whisper sent or received. Visible conversations stay open. Separate conversations are not saved across UI reloads or game sessions. To use one collective **Whispers** chat instead, turn off **Separate whispers by player** in StackChat settings and reload the UI.
+A conversation moves to **Shared** after 60 minutes hidden without a whisper sent or received. Visible conversations stay open. On reload or login, StackChat restores the character’s whisper windows, including minimized ones in Shared. Conversations with existing scrollback from earlier builds also appear, even if their window layout was not saved. Contacts without a reliable identity are session-only.
+
+To use one collective **Whispers** chat instead, turn off **Separate whispers by player** in StackChat settings and reload the UI.
+
+## Scrollback
+
+Guild, Party, Loot, and Whispers save their last 50 messages by default. Each chat’s settings let you turn this off or set a limit from 1 to 500 messages. The Whispers setting applies to every whisper conversation. Past messages load only when the history window opens, not when a notification appears. A new session starts with a `---` divider in the history, followed by the date if the day also changed.
+
+Guild history is shared by your characters in the same guild. Other histories are per-character, including Party, Loot, and Whispers. Messages are stored locally in WoW’s SavedVariables; don’t share those files if you want to keep your chat private. Restricted messages and whispers without a reliable contact identity are not saved. Changes are batched at most once per second, so reloading or logging out during that interval can leave the newest messages unsaved.
+
 ## Development and releases
 
 Run `nix develop` for Node.js, Lua 5.1, and workflow linting. Run `node --test scripts/*.test.mjs`, `node scripts/check-version.mjs`, and `lua tests/minimized.lua` before opening a PR. Every commit must update `CHANGELOG.md`; keep version metadata unchanged in PRs after the initial versioning adoption.

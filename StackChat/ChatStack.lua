@@ -109,9 +109,15 @@ function addon.CreateChatStack(saved, minWidth)
     end
 
     local function saveOrder()
-        local order = {}
-        for _, row in ipairs(rows) do
-            if row.key then order[#order + 1] = row.key end
+        local order, previous = {}, false
+        for index, row in ipairs(rows) do
+            if row.key then
+                order[#order + 1] = row.key
+                previous = row.key
+            elseif row.whisperLayout then
+                -- Keep private whisper positions with the character, not in the shared stack order.
+                row.whisperLayout.stackAfter, row.whisperLayout.stackIndex = previous, index
+            end
         end
         saved.order = order
     end
@@ -311,6 +317,7 @@ function addon.CreateChatStack(saved, minWidth)
 
     function stack:AddRow(row)
         rows[#rows + 1] = row
+        row.registrationIndex = #rows
         if adjusting and row.setAdjusting then row.setAdjusting(true) end
         self:Invalidate()
     end
@@ -333,15 +340,26 @@ function addon.CreateChatStack(saved, minWidth)
             self:Invalidate()
         end
     end
-    function stack:Start()
+    function stack:ApplySavedOrder()
         local order = {}
         for index, key in ipairs(saved.order) do order[key] = index end
-        for index, row in ipairs(rows) do row.registrationIndex = index end
+        for _, row in ipairs(rows) do
+            local layout = row.whisperLayout
+            local after = layout and layout.stackAfter
+            local anchor = after == false and 0 or order[after]
+            row.sortOrder = order[row.key] or (anchor and anchor + 0.5) or (#saved.order + row.registrationIndex)
+        end
         table.sort(rows, function(a, b)
-            return (order[a.key] or (#rows + a.registrationIndex)) < (order[b.key] or (#rows + b.registrationIndex))
+            if a.sortOrder ~= b.sortOrder then return a.sortOrder < b.sortOrder end
+            local ai = number(a.whisperLayout and a.whisperLayout.stackIndex, a.registrationIndex)
+            local bi = number(b.whisperLayout and b.whisperLayout.stackIndex, b.registrationIndex)
+            if ai ~= bi then return ai < bi end
+            return a.registrationIndex < b.registrationIndex
         end)
-        sortGroups()
-        reflow(true)
+        self:Regroup(true)
+    end
+    function stack:Start()
+        self:ApplySavedOrder()
         positionBorder()
         positionGrip()
         driver:Show()

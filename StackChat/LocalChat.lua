@@ -2,6 +2,8 @@ local addonName, addon = ...
 
 local MIN_FONT_SIZE, MAX_FONT_SIZE = 8, 32
 local HISTORY_LIMIT = 120
+local DEFAULT_SCROLLBACK_LIMIT = 50
+addon.MAX_SCROLLBACK_LIMIT = 500
 local DEFAULT_WINDOW_SECONDS = 10
 local FADE_IN_SECONDS, FADE_OUT_SECONDS = 0.3, 2
 local HIDDEN_MODES = { notification = true, window = true, none = true }
@@ -61,6 +63,50 @@ local function whisperRecipient(event, sender, accountID)
     return nil, true, name
 end
 
+local function publicString(value)
+    return not (issecretvalue and issecretvalue(value)) and type(value) == "string" and value ~= "" and value or nil
+end
+
+local function characterGUID()
+    return UnitGUID and publicString(UnitGUID("player"))
+end
+
+local function characterScrollbackKey(chatKey)
+    local character = characterGUID()
+    if character and chatKey then return character .. "/" .. chatKey end
+end
+
+local function guildScrollbackKey()
+    if not (C_Club and C_Club.GetGuildClubId) then return end
+    -- At login the club service may not be ready yet; retry when its data arrives.
+    local ok, id = pcall(C_Club.GetGuildClubId)
+    if not ok or (issecretvalue and issecretvalue(id)) then return end
+    if type(id) == "number" and id > 0 and id < math.huge then return ("%.0f"):format(id) end
+    return publicString(id)
+end
+
+local function battleNetContactKey(info)
+    if (issecretvalue and issecretvalue(info)) or type(info) ~= "table" then return end
+    local tag = publicString(info.battleTag)
+    if tag then return "bn:" .. tag:lower() end
+end
+
+local function battleNetScrollbackKey(accountID)
+    if not (C_BattleNet and C_BattleNet.GetAccountInfoByID) then return end
+    local ok, info = pcall(C_BattleNet.GetAccountInfoByID, accountID)
+    if ok then return battleNetContactKey(info) end
+end
+
+local function findBattleNetRecipient(key)
+    if not (key and BNGetNumFriends and C_BattleNet and C_BattleNet.GetFriendAccountInfo) then return end
+    for index = 1, BNGetNumFriends() do
+        local ok, info = pcall(C_BattleNet.GetFriendAccountInfo, index)
+        if ok and battleNetContactKey(info) == key then
+            return whisperRecipient("CHAT_MSG_BN_WHISPER", nil, info.bnetAccountID)
+        end
+    end
+end
+
 local function sendWhisper(text, target, battleNet)
     if not target then
         return false, "StackChat: No whisper recipient. Use /w Name message or /r message."
@@ -75,6 +121,7 @@ local function createWhisperChannel()
     local target, battleNet, lastIncomingSender
     return {
         key = "whisperChat", settingsKey = "whisperSettings", title = "Whispers", sendType = "WHISPER",
+        persistByDefault = true,
         -- Keep the prefix when typing a recipient; a bare /w selects reply mode.
         commands = {
             ["/w"] = "", ["/w "] = "/w ",
@@ -109,13 +156,15 @@ local CHANNELS = {
     },
     {
         key = "guildChat", settingsKey = "guildSettings", title = "Guild", sendType = "GUILD",
+        persistByDefault = true, guildHistory = true,
         isAvailable = IsInGuild,
-        membershipEvents = { "PLAYER_GUILD_UPDATE", "GUILD_ROSTER_UPDATE" },
+        membershipEvents = { "PLAYER_GUILD_UPDATE", "GUILD_ROSTER_UPDATE", "INITIAL_CLUBS_LOADED", "CLUB_ADDED", "CLUB_REMOVED" },
         events = { CHAT_MSG_GUILD = "GUILD" },
         commands = { ["/g"] = "" },
     },
     {
         key = "partyChat", settingsKey = "partySettings", title = "Party", sendType = "PARTY",
+        persistByDefault = true,
         isAvailable = function() return IsInGroup(LE_PARTY_CATEGORY_HOME) end,
         membershipEvents = { "GROUP_ROSTER_UPDATE", "GROUP_JOINED", "GROUP_LEFT" },
         events = { CHAT_MSG_PARTY = "PARTY", CHAT_MSG_PARTY_LEADER = "PARTY_LEADER" },
@@ -134,7 +183,7 @@ local CHANNELS = {
         defaultMinimized = true,
     },
     {
-        key = "lootChat", settingsKey = "lootSettings", title = "Loot",
+        key = "lootChat", settingsKey = "lootSettings", title = "Loot", persistByDefault = true,
         events = { CHAT_MSG_LOOT = "LOOT", CHAT_MSG_MONEY = "MONEY", CHAT_MSG_CURRENCY = "CURRENCY" },
         defaultMinimized = true,
         preformatted = true,
@@ -159,8 +208,134 @@ local function finiteNumber(value, fallback)
     return fallback
 end
 
-local function createChatWindow(channel, layout, options, global, stack, shared)
-    local stackRow = { key = channel.key, minHeight = MIN_HEIGHT }
+local function newSessionID()
+    local alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    local letters = {}
+    -- Mix in the clocks in case the Lua random stream starts from the same seed on a fresh client.
+    local salt = time() + math.floor(GetTime() * 1000)
+    for i = 1, 6 do
+        local index = (math.random(0, #alphabet - 1) + salt) % #alphabet + 1
+        letters[i] = alphabet:sub(index, index)
+        salt = math.floor(salt / #alphabet)
+    end
+    return table.concat(letters)
+end
+
+local function longDate(day)
+    local year = 2000 + math.floor(day / 10000)
+    local month, monthDay = math.floor(day / 100) % 100, day % 100
+    local locale = GetLocale and GetLocale() or "enUS"
+    if locale == "zhCN" or locale == "zhTW" or locale == "jaJP" then
+        return ("%d年%d月%d日"):format(year, month, monthDay)
+    elseif locale == "koKR" then
+        return ("%d년 %d월 %d일"):format(year, month, monthDay)
+    end
+    local monthName = locale ~= "enUS" and CALENDAR_FULLDATE_MONTH_NAMES and CALENDAR_FULLDATE_MONTH_NAMES[month]
+        or date("%b", time({ year = year, month = month, day = monthDay, hour = 12 }))
+    if locale == "enUS" then return ("%s %d %d"):format(monthName, monthDay, year) end
+    return ("%d %s %d"):format(monthDay, monthName, year)
+end
+
+local function historySeparator(previous, entry)
+    if not previous or previous.session == entry.session then return end
+    if previous.date == entry.date then return "---" end
+    return "--- " .. longDate(entry.date)
+end
+
+local function createScrollback(saved)
+    local session = newSessionID()
+    local policies, batches, trim, clear = {}, {}, {}, {}
+    local lastWrite, scheduled
+
+    local empty = {}
+    local function recentMessages(old, pending, limit)
+        old, pending = old or empty, pending or empty
+        local kept, first = {}, #old + #pending - limit + 1
+        for i = math.max(1, first), #old do kept[#kept + 1] = old[i] end
+        for i = math.max(1, first - #old), #pending do kept[#kept + 1] = pending[i] end
+        return kept
+    end
+
+    local function flush()
+        lastWrite = GetTime()
+        for scope in pairs(clear) do saved[scope] = nil end
+        for scope in pairs(trim) do
+            local bucket, limit = saved[scope], policies[scope].scrollbackLimit
+            if bucket then
+                for key, entries in pairs(bucket.chats) do
+                    bucket.chats[key] = recentMessages(entries, nil, limit)
+                end
+                bucket.limit = limit
+            end
+        end
+        for scope, chats in pairs(batches) do
+            local limit = policies[scope].scrollbackLimit
+            local bucket = saved[scope] or { limit = limit, chats = {} }
+            saved[scope] = bucket
+            for key, pending in pairs(chats) do
+                bucket.chats[key] = recentMessages(bucket.chats[key], pending, limit)
+            end
+        end
+        batches, trim, clear = {}, {}, {}
+    end
+
+    local function schedule()
+        if scheduled then return end
+        local delay = lastWrite and lastWrite + 1 - GetTime() or 0
+        if delay <= 0 then
+            flush()
+        else
+            scheduled = true
+            C_Timer.After(delay, function()
+                scheduled = false
+                schedule()
+            end)
+        end
+    end
+
+    return {
+        configure = function(scope, options)
+            policies[scope] = options
+            if not options.saveScrollback then
+                batches[scope], trim[scope] = nil, nil
+                if saved[scope] then clear[scope] = true; schedule() end
+            elseif saved[scope] and saved[scope].limit ~= options.scrollbackLimit then
+                trim[scope] = true
+                schedule()
+            end
+        end,
+        tag = function(entry)
+            entry.session, entry.date = session, tonumber(date("%y%m%d"))
+        end,
+        record = function(scope, key, entry)
+            local options = policies[scope]
+            if not key or not options.saveScrollback or not publicString(entry.text)
+                or (issecretvalue and issecretvalue(entry.sender)) then return end
+            local chats = batches[scope] or {}
+            local pending = chats[key] or {}
+            batches[scope], chats[key] = chats, pending
+            if #pending >= options.scrollbackLimit then
+                repeat table.remove(pending, 1) until #pending < options.scrollbackLimit
+            end
+            -- Don't persist session-specific line IDs, player GUIDs or Battle.net account IDs.
+            local copy = { text = entry.text, sender = publicString(entry.sender), chatType = entry.chatType,
+                colorType = entry.colorType, session = entry.session, date = entry.date }
+            pending[#pending + 1] = copy
+            schedule()
+            return copy
+        end,
+        read = function(scope, key)
+            local options, bucket = policies[scope], saved[scope]
+            if not options.saveScrollback then return end
+            local entries = not clear[scope] and bucket and bucket.chats[key]
+            local pending = batches[scope] and batches[scope][key]
+            if entries or pending then return recentMessages(entries, pending, options.scrollbackLimit) end
+        end,
+    }
+end
+
+local function createChatWindow(channel, layout, options, global, stack, shared, scrollback)
+    local stackRow = { key = channel.key, minHeight = MIN_HEIGHT, whisperLayout = channel.transient and layout }
     local stopEffects, setChatState, renderToast, grip, messages, resetIdleTimer
     local state = layout.state
     if not CHAT_STATES[state] then
@@ -385,7 +560,13 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
     messages:SetPoint("TOPLEFT", CHAT_SIDE_PADDING, -CHAT_TOP_PADDING)
     messages:SetPoint("BOTTOMRIGHT", -CHAT_SIDE_PADDING, CHAT_TOP_PADDING)
     messages:SetFontObject(ChatFontNormal)
-    messages:SetMaxLines(HISTORY_LIMIT)
+    local historyLines
+    local function applyHistoryLimit()
+        local storedLines = options.saveScrollback and (2 * options.scrollbackLimit - 1) or 0
+        historyLines = math.max(HISTORY_LIMIT, storedLines)
+        messages:SetMaxLines(historyLines)
+    end
+    applyHistoryLimit()
     messages:SetJustifyH("LEFT")
     messages:SetFading(false)
     messages:EnableMouse(true)
@@ -489,7 +670,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
     end
     applyFontSize()
 
-    local history = {}
+    local history, previousEntry = {}, nil
     local function formatSender(entry, label)
         local sender, chatType = entry.sender, entry.chatType
         if not channel.sendType or (issecretvalue and issecretvalue(sender))
@@ -578,13 +759,28 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
         return text, 1, 1, 1
     end
 
+    local function renderLine(line)
+        if type(line) == "string" then
+            messages:AddMessage(line, 0.65, 0.65, 0.65)
+        else
+            messages:AddMessage(formatMessage(line))
+        end
+    end
+    local function appendLine(line)
+        if #history == historyLines then table.remove(history, 1) end
+        history[#history + 1] = line
+        renderLine(line)
+    end
     local function appendHistory(entry)
-        if #history == HISTORY_LIMIT then table.remove(history, 1) end
-        history[#history + 1] = entry
-        messages:AddMessage(formatMessage(entry))
+        local divider = historySeparator(previousEntry, entry)
+        if divider then appendLine(divider) end
+        appendLine(entry)
+        previousEntry = entry
     end
     function stackRow.printSystem(text)
-        appendHistory({ chatType = "SYSTEM", text = text })
+        local entry = { chatType = "SYSTEM", text = text }
+        scrollback.tag(entry)
+        appendHistory(entry)
         messages:ScrollToBottom()
     end
 
@@ -775,6 +971,50 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
         stopEffects()
     end)
     window:Hide()
+    local historyKey, scrollbackLoaded
+    local function syncScrollbackKey()
+        local key
+        if channel.guildHistory then
+            if available then key = guildScrollbackKey() end
+        elseif historyKey or options.saveScrollback then
+            key = historyKey or characterScrollbackKey(channel.key or (channel.getHistoryKey and channel.getHistoryKey()))
+        end
+        if key ~= historyKey then
+            local switchedGuild = channel.guildHistory and historyKey ~= nil
+            historyKey, scrollbackLoaded = key, false
+            if switchedGuild then
+                history, previousEntry, unread = {}, nil, false
+                messages:Clear()
+                shared.remove(stackRow)
+                stopEffects()
+            end
+        end
+        return key
+    end
+    local function loadScrollback()
+        if scrollbackLoaded or not options.saveScrollback or not window:IsVisible() then return end
+        local key = syncScrollbackKey()
+        if not key then return end
+        scrollbackLoaded = true
+        local restored = scrollback.read(channel.settingsKey, key)
+        if not restored or #restored == 0 then return end
+        -- Storage and the live buffer may already contain the same messages. Match the exact copies,
+        -- not their session, so returning to a guild can also restore messages from this session.
+        local live, seen, older = history, {}, {}
+        for _, entry in ipairs(live) do
+            if entry.persisted then seen[entry.persisted] = true end
+        end
+        for _, entry in ipairs(restored) do
+            if not seen[entry] then older[#older + 1] = entry end
+        end
+        if #older == 0 then return end
+        history, previousEntry = {}, nil
+        messages:Clear()
+        for _, entry in ipairs(older) do appendHistory(entry) end
+        for _, entry in ipairs(live) do appendHistory(entry) end
+        messages:ScrollToBottom()
+    end
+    window:HookScript("OnShow", loadScrollback)
     if channel.transient then
         local idleTimer
         resetIdleTimer = function()
@@ -802,8 +1042,13 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
     -- Membership hides the chat without changing its saved placement or open preference.
     local function refreshAvailability()
         local joined = not not channel.isAvailable()
-        if available == joined then return end
+        if available == joined then
+            syncScrollbackKey()
+            loadScrollback()
+            return
+        end
         available = joined
+        syncScrollbackKey()
         if not available then
             if updateInput then updateInput() end
             unread = false
@@ -812,18 +1057,19 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
         end
         placeChat()
         window:SetShown(defaultWindowShown())
+        loadScrollback()
         if state == "minimized" then shared.updateHeader(true) end
         stack:Regroup(true)
     end
     if channel.membershipEvents then
-        window:RegisterEvent("PLAYER_ENTERING_WORLD")
         for _, event in ipairs(channel.membershipEvents) do window:RegisterEvent(event) end
     end
+    if not channel.transient then window:RegisterEvent("PLAYER_ENTERING_WORLD") end
 
     local function receiveMessage(event, text, sender, _, _, _, _, zoneChannelID, channelIndex, _, _, lineID, guid, bnetAccountID)
         local chatType = channel.events[event]
         if not chatType then
-            if channel.membershipEvents then refreshAvailability() end
+            if channel.membershipEvents then refreshAvailability() else loadScrollback() end
             return
         end
         if not available then return end
@@ -831,6 +1077,8 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
             return
         end
         if not hasMessageText(text) then return end
+        local key = syncScrollbackKey()
+        loadScrollback()
         if resetIdleTimer then resetIdleTimer() end
 
         if channel.onMessage then channel.onMessage(event, sender, bnetAccountID) end
@@ -842,6 +1090,8 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
         if channel.preformatted then sender = nil end
         local entry = { chatType = chatType, text = text, sender = sender, colorType = colorType,
             lineID = lineID, guid = guid, bnetAccountID = bnetAccountID }
+        scrollback.tag(entry)
+        entry.persisted = scrollback.record(channel.settingsKey, key, entry)
         appendHistory(entry)
         if state == "minimized" then
             if options.hiddenMessageMode ~= "none" then
@@ -873,7 +1123,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
 
     local function refreshNames()
         messages:Clear()
-        for _, entry in ipairs(history) do messages:AddMessage(formatMessage(entry)) end
+        for _, line in ipairs(history) do renderLine(line) end
         if #toastEntries > 0 then renderToast() end
         shared.refresh()
     end
@@ -937,6 +1187,11 @@ local function createChatWindow(channel, layout, options, global, stack, shared)
         refreshNames = refreshNames,
         placeButton = placeButton,
         setHiddenMessageMode = setHiddenMessageMode,
+        refreshScrollback = function()
+            applyHistoryLimit()
+            while #history > historyLines do table.remove(history, 1) end
+            loadScrollback()
+        end,
     }
 end
 
@@ -945,7 +1200,10 @@ function addon.GetVisibilityTimeout(global, options)
     return (options.overrideWindowSeconds and options.windowSeconds) or global.windowSeconds
 end
 
-local function initializeOptions(options)
+local function initializeOptions(options, persistByDefault)
+    if type(options.saveScrollback) ~= "boolean" then options.saveScrollback = not not persistByDefault end
+    options.scrollbackLimit = math.min(addon.MAX_SCROLLBACK_LIMIT,
+        math.max(1, math.floor(finiteNumber(options.scrollbackLimit, DEFAULT_SCROLLBACK_LIMIT))))
     if type(options.showLastNames) ~= "boolean" then options.showLastNames = true end
     if options.hiddenMessageMode == "glow" then options.hiddenMessageMode = "none" end
     if options.previousNonNotificationMode == "glow" then options.previousNonNotificationMode = "none" end
@@ -954,52 +1212,150 @@ local function initializeOptions(options)
     options.windowSeconds = addon.NormalizeVisibilityTimeout(options.windowSeconds)
 end
 
-local function createWhisperRouter(stack, shared, global, category, chatControls)
+local function createWhisperRouter(stack, shared, global, category, chatControls, scrollback)
     if type(StackChatDB.whisperSettings) ~= "table" then StackChatDB.whisperSettings = {} end
     local defaults = StackChatDB.whisperSettings
-    initializeOptions(defaults)
-    local conversations, lastIncoming = {}, nil
+    initializeOptions(defaults, true)
+    scrollback.configure("whisperSettings", defaults)
+    local conversations, byKey, byAccount = {}, {}, {}
+    local records, lastIncoming, unknown
+
+    local function playerKey(target)
+        local realm = GetNormalizedRealmName and GetNormalizedRealmName()
+        if realm and realm ~= "" and not target:find("-", 1, true) then target = target .. "-" .. realm end
+        return "player:" .. target:lower()
+    end
+
+    local function createConversation(key, target, battleNet, title, layout)
+        local contact = { key = key, target = target, title = title, layout = layout }
+        local channel = {
+            transient = true, title = title, settingsKey = "whisperSettings", events = WHISPER_EVENTS,
+            getHistoryKey = function() return contact.key end,
+            sendType = (target or key) and "WHISPER",
+            sendMessage = function(text)
+                local recipient = contact.target
+                if battleNet and recipient and contact.key then
+                    local currentKey = battleNetScrollbackKey(recipient)
+                    if currentKey and currentKey ~= contact.key then recipient = nil end
+                end
+                if battleNet and not recipient then
+                    recipient = findBattleNetRecipient(contact.key)
+                    if not recipient then return false, "StackChat: This Battle.net contact is not available to whisper." end
+                end
+                return sendWhisper(text, recipient, battleNet)
+            end,
+        }
+        local options = setmetatable({}, { __index = defaults })
+        contact.controls = createChatWindow(channel, layout, options, global, stack, shared, scrollback)
+        conversations[#conversations + 1] = contact
+        chatControls[#chatControls + 1] = contact.controls
+        if key then byKey[key] = contact end
+        return contact
+    end
+
+    local function remember(contact)
+        if records and contact.key and not contact.saved then
+            records[#records + 1] = { key = contact.key, title = contact.title, layout = contact.layout }
+            contact.saved = true
+        end
+    end
+
+    local function importScrollback(guid)
+        -- Older versions saved conversation history but no window metadata. Read at most the
+        -- last sender for a title; the history itself still loads only when the window opens.
+        local entries = {}
+        local bucket = StackChatDB.scrollback.whisperSettings
+        local prefix = guid .. "/"
+        for savedKey, messages in pairs(bucket and bucket.chats or {}) do
+            if savedKey:sub(1, #prefix) == prefix then
+                local key = savedKey:sub(#prefix + 1)
+                local player = key:match("^player:(.+)$")
+                local last = messages[#messages]
+                local title = last and publicString(last.sender)
+                if player or key:match("^bn:.+$") then
+                    if player and (not title or playerKey(title) ~= key) then title = player end
+                    entries[#entries + 1] = { key = key, title = title or "Battle.net Whisper", layout = { shown = false } }
+                end
+            end
+        end
+        table.sort(entries, function(a, b) return a.key < b.key end)
+        return entries
+    end
+
+    local function restoreConversations(initializing)
+        if records then return end
+        local guid = characterGUID()
+        if not guid then return end
+        if type(StackChatDB.whisperWindows) ~= "table" then StackChatDB.whisperWindows = {} end
+        local saved = StackChatDB.whisperWindows
+        if type(saved[guid]) ~= "table" then saved[guid] = importScrollback(guid) end
+        records = saved[guid]
+        for _, record in ipairs(records) do
+            local key, title = publicString(record.key), publicString(record.title)
+            local player = key and key:match("^player:(.+)$")
+            local battleNet = key and key:match("^bn:.+$") ~= nil
+            if title and (player or battleNet) and not byKey[key] then
+                if type(record.layout) ~= "table" then record.layout = { shown = false } end
+                local target = player and (playerKey(title) == key and title or player)
+                local contact = createConversation(key, target, battleNet, title, record.layout)
+                contact.saved = true
+            elseif key and byKey[key] then
+                local contact = byKey[key]
+                contact.saved, record.layout = true, contact.layout
+                contact.controls.refreshScrollback()
+            end
+        end
+        for _, contact in ipairs(conversations) do remember(contact) end
+        if not initializing and #records > 0 then stack:ApplySavedOrder() end
+    end
+
     local function getConversation(target, battleNet, name)
-        local key = "unknown"
+        restoreConversations()
+        local key
+        if target then
+            if battleNet then key = battleNetScrollbackKey(target) else key = playerKey(target) end
+        end
+        local accountContact = battleNet and byAccount[target]
+        local contact = byKey[key] or (accountContact and (not key or not accountContact.key) and accountContact)
+            or (not target and unknown)
+        if not contact then
+            local title = target and (name or "Battle.net Whisper") or "Whispers"
+            contact = createConversation(key, target, battleNet, title, { shown = false })
+        end
         if target and battleNet then
-            key = "bn:" .. target
-        elseif target then
-            local realm = GetNormalizedRealmName and GetNormalizedRealmName()
-            local fullName = target
-            if realm and realm ~= "" and not target:find("-", 1, true) then fullName = target .. "-" .. realm end
-            key = "player:" .. fullName:lower()
+            byAccount[target] = contact
+            contact.target = target
+            if key and not contact.key then contact.key, byKey[key] = key, contact end
+        elseif not target then
+            unknown = contact
         end
-        if not conversations[key] then
-            local channel = {
-                transient = true, title = target and (name or "Battle.net Whisper") or "Whispers",
-                events = WHISPER_EVENTS, sendType = target and "WHISPER",
-                sendMessage = function(text) return sendWhisper(text, target, battleNet) end,
-            }
-            -- No player names, account IDs, or window state are saved for these rows.
-            local options = setmetatable({}, { __index = defaults })
-            local controls = createChatWindow(channel, { shown = false }, options, global, stack, shared)
-            conversations[key] = controls
-            chatControls[#chatControls + 1] = controls
-        end
-        return conversations[key]
+        remember(contact)
+        return contact.controls
     end
 
     addon.RegisterSettings(category, "Whispers", defaults, global, {
         refreshNames = function()
-            for _, controls in pairs(conversations) do controls.refreshNames() end
+            for _, contact in ipairs(conversations) do contact.controls.refreshNames() end
         end,
         setHiddenMessageMode = function(mode)
-            for _, controls in pairs(conversations) do controls.setHiddenMessageMode(mode) end
+            for _, contact in ipairs(conversations) do contact.controls.setHiddenMessageMode(mode) end
             if mode == "notification" and mode ~= defaults.hiddenMessageMode then
                 defaults.previousNonNotificationMode = defaults.hiddenMessageMode
             end
             defaults.hiddenMessageMode = mode
         end,
+        refreshScrollback = function()
+            scrollback.configure("whisperSettings", defaults)
+            for _, contact in ipairs(conversations) do contact.controls.refreshScrollback() end
+        end,
     })
 
     local receiver = CreateFrame("Frame")
     for event in pairs(WHISPER_EVENTS) do receiver:RegisterEvent(event) end
+    receiver:RegisterEvent("PLAYER_LOGIN")
+    receiver:RegisterEvent("PLAYER_ENTERING_WORLD")
     receiver:SetScript("OnEvent", function(_, event, text, sender, ...)
+        if not WHISPER_EVENTS[event] then restoreConversations(); return end
         if not hasMessageText(text) then return end
         -- The eleventh argument after sender is the Battle.net account ID (event argument 13).
         local target, battleNet, name = whisperRecipient(event, sender, select(11, ...))
@@ -1009,6 +1365,7 @@ local function createWhisperRouter(stack, shared, global, category, chatControls
         end
         controls.receiveMessage(event, text, sender, ...)
     end)
+    restoreConversations(true)
     return {
         reply = function() return lastIncoming end,
         tell = function(name) return getConversation(name, false, name).destination end,
@@ -1035,6 +1392,8 @@ loader:SetScript("OnEvent", function(self, _, loadedAddon)
     local legacySize = type(StackChatDB.settings) == "table" and StackChatDB.settings.fontSize
     local size = finiteNumber(global.fontSize, finiteNumber(legacySize, defaultSize))
     global.fontSize = math.max(MIN_FONT_SIZE, math.min(MAX_FONT_SIZE, math.floor(size + 0.5)))
+    if type(StackChatDB.scrollback) ~= "table" then StackChatDB.scrollback = {} end
+    local scrollback = createScrollback(StackChatDB.scrollback)
     local stack = addon.CreateChatStack(StackChatDB.stack, MIN_WIDTH)
     local shared = addon.CreateMinimizedChat(stack, global, CHAT_TOP_PADDING)
     local chatControls = {}
@@ -1058,14 +1417,20 @@ loader:SetScript("OnEvent", function(self, _, loadedAddon)
         if type(StackChatDB[channel.key]) ~= "table" then StackChatDB[channel.key] = {} end
         if type(StackChatDB[channel.settingsKey]) ~= "table" then StackChatDB[channel.settingsKey] = {} end
         local options = StackChatDB[channel.settingsKey]
-        initializeOptions(options)
-        local controls = createChatWindow(channel, StackChatDB[channel.key], options, global, stack, shared)
+        initializeOptions(options, channel.persistByDefault)
+        scrollback.configure(channel.settingsKey, options)
+        local controls = createChatWindow(channel, StackChatDB[channel.key], options, global, stack, shared, scrollback)
+        local refreshScrollback = controls.refreshScrollback
+        controls.refreshScrollback = function()
+            scrollback.configure(channel.settingsKey, options)
+            refreshScrollback()
+        end
         chatControls[#chatControls + 1] = controls
         addon.RegisterSettings(category, channel.title, options, global, controls)
     end
     local whispers
     if global.separateWhispers then
-        whispers = createWhisperRouter(stack, shared, global, category, chatControls)
+        whispers = createWhisperRouter(stack, shared, global, category, chatControls, scrollback)
     end
     stack:Start()
     addon.RegisterChatInputBindings(global, whispers)
