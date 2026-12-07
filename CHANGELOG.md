@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Add a movable Social button with Blizzard’s original icon and online-friend count while stock chat is hidden.
+- Grey out the Social icon and suppress its hover and press effects while it is unlocked.
+
 ## [0.1.0b5] - 2026-12-07
 
 - Add Raid, Instance, and session-only Officer chats; add minimized Encounter, Battleground Updates, and Progression feeds.

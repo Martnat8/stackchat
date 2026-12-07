@@ -160,6 +160,7 @@ function addon.CreateMinimizedChat(stack, global, padding, formatDate)
     local title = header:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     title:SetText("Shared")
 
+
     local chats, whisperPicker, refreshWhisperPicker = {}
     local function showWhispers()
         if not whisperPicker then whisperPicker, refreshWhisperPicker = createWhisperPicker(chats, formatDate) end
@@ -399,6 +400,10 @@ function addon.CreateMinimizedChat(stack, global, padding, formatDate)
     addSharedRow("minimizedHeader", header, function() return 0 end, function()
         return header:IsShown() and math.max(dropdown:GetHeight(), title:GetStringHeight() + 4) or 0
     end)
+    function shared.getHeaderPosition()
+        local top = header:GetTop()
+        return header:GetLeft(), top and top - header:GetHeight() / 2
+    end
     shared.refresh()
     return shared
 end

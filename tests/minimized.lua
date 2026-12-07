@@ -63,6 +63,7 @@ local function widget(kind, name, parent)
         self.clickButtons = {}
         for _, button in ipairs({...}) do self.clickButtons[button] = true end
     end
+    function f:RegisterForDrag(button) self.dragButton = button end
     function f:HookScript(event, fn)
         local old = self.scripts[event]
         self.scripts[event] = function(...) if old then old(...) end; fn(...) end
@@ -118,6 +119,17 @@ local function widget(kind, name, parent)
     function f:SetFrameStrata(strata) self.strata = strata end
     function f:GetEffectiveScale() return 1 end
     function f:SetTexture(texture) self.texture = texture end
+    function f:SetNormalAtlas(atlas) self.normalAtlas = atlas end
+    function f:SetPushedAtlas(atlas) self.pushedAtlas = atlas end
+    function f:SetDesaturated(on) self.desaturated = on end
+    local function buttonTexture(self, field)
+        local texture = rawget(self, field)
+        if not texture then texture = widget('Texture', nil, self); self[field] = texture end
+        return texture
+    end
+    function f:GetNormalTexture() return buttonTexture(self, 'normalTexture') end
+    function f:GetPushedTexture() return buttonTexture(self, 'pushedTexture') end
+    function f:GetHighlightTexture() return buttonTexture(self, 'highlightTexture') end
     function f:SetColorTexture(...) self.fill = {...} end
     function f:SetText(t) self.text = t end
     function f:GetText() return self.text end
@@ -2130,6 +2142,14 @@ do
     ChatFrame1Tab = widget('Button', 'ChatFrame1Tab', GeneralDockManager)
     ChatFrame2Tab = widget('Button', 'ChatFrame2Tab', UIParent)
     QuickJoinToastButton = widget('Button', 'QuickJoinToastButton', UIParent)
+    local socialClicks, socialOpen = 0, false
+    local oldNumFriends, onlineFriends = BNGetNumFriends, 2
+    BNGetNumFriends = function() return 5, onlineFriends end
+    FRIEND_TAB_FRIENDS = 1
+    function ToggleFriendsFrame(tab)
+        assert(tab == FRIEND_TAB_FRIENDS, 'Social must request the native Friends tab')
+        socialClicks, socialOpen = socialClicks + 1, not socialOpen
+    end
     ChatFrame1EditBox = widget('EditBox', 'ChatFrame1EditBox', UIParent)
     ChatFrame1.editBox, DEFAULT_CHAT_FRAME = ChatFrame1EditBox, ChatFrame1
     CHAT_FRAMES = {'ChatFrame1', 'ChatFrame2'}
@@ -2158,6 +2178,59 @@ do
         assert(stockDB.global.hideStockChat == on)
     end
     assert(toggle:GetChecked() and stockDB.global.hideStockChat)
+    local function findSocialButton()
+        for _, f in ipairs(frames) do
+            if f.name == 'StackChatSocialButton' then return f end
+        end
+        error('StackChat Social button not found')
+    end
+    local social = findSocialButton()
+    local function findSharedMenu()
+        for _, f in ipairs(frames) do
+            if f.kind == 'DropdownButton' and f.parent.parts[1] and f.parent.parts[1]:GetText() == 'Shared' then
+                return f
+            end
+        end
+        error('Shared dropdown not found')
+    end
+    local sharedMenu = findSharedMenu()
+    local sharedHeader = sharedMenu:GetParent()
+    local pos = social.points.CENTER
+    assert(social:IsVisible() and social:GetParent() == UIParent and pos[1] == UIParent and pos[2] == 'TOPLEFT')
+    assert(pos[3] == sharedHeader:GetLeft() - 5 and pos[4] == sharedHeader:GetTop() - sharedHeader:GetHeight() / 2 - UIParent:GetTop(),
+        'Social must start 5 px left of the stack, centered vertically on Shared')
+    assert(social:GetWidth() == 32 and social:GetHeight() == 32)
+    assert(social.normalAtlas == 'quickjoin-button-friendslist-up' and social.pushedAtlas == 'quickjoin-button-friendslist-down')
+    assert(social.parts[1]:GetText() == 2)
+    onlineFriends = 3
+    assert(social.events.BN_FRIEND_ACCOUNT_ONLINE)
+    social:fire('OnEvent', 'BN_FRIEND_ACCOUNT_ONLINE')
+    assert(social.parts[1]:GetText() == 3)
+    social:fire('OnClick', 'LeftButton'); assert(socialClicks == 1 and socialOpen)
+    social:fire('OnClick', 'LeftButton'); assert(socialClicks == 2 and not socialOpen)
+    local function socialMenuAction(label)
+        social:fire('OnClick', 'RightButton')
+        assert(menuLabels(menu) == label)
+        menuAction(label)()
+    end
+    social:fire('OnDragStart'); assert(social.moving ~= true, 'a locked icon must not move')
+    socialMenuAction('Unlock')
+    assert(social.movable and social.dragButton == 'LeftButton')
+    assert(social.pushedAtlas == social.normalAtlas and social:GetHighlightTexture():GetAlpha() == 0)
+    assert(social:GetNormalTexture().desaturated and social:GetPushedTexture().desaturated)
+    sharedMenu:fire('OnClick', 'RightButton'); assert(menuLabels(menu) == 'Unlock', 'the stack must stay locked')
+    social:fire('OnClick', 'LeftButton'); assert(socialClicks == 2, 'adjust mode must not toggle Friends')
+    social:fire('OnDragStart'); assert(social.moving)
+    social:ClearAllPoints()
+    social:SetPoint('TOPLEFT', UIParent, 'TOPLEFT', 200, -150) -- Simulate the native move.
+    social:fire('OnDragStop'); assert(not social.moving and not stockDB.global.socialButtonPosition)
+    socialMenuAction('Lock')
+    assert(not social.movable and not rawget(social, 'dragButton'))
+    assert(social.pushedAtlas == 'quickjoin-button-friendslist-down' and social:GetHighlightTexture():GetAlpha() == 1)
+    assert(not social:GetNormalTexture().desaturated and not social:GetPushedTexture().desaturated)
+    assert(stockDB.global.socialButtonPosition.x == 216 and stockDB.global.socialButtonPosition.y == -166)
+    assert(sharedHeader:GetLeft() - 5 == pos[3], 'moving Social must not move the stack')
+    assert(social.points.CENTER[3] == 216 and social.points.CENTER[4] == -166)
     assert(ChatFrame1:IsShown() and ChatFrame1.events.CHAT_MSG_SYSTEM, 'stock layout and event subscriptions must be preserved')
     for _, frame in ipairs({ChatFrame1, ChatFrame1Tab, ChatFrame2Tab, GeneralDockManager, QuickJoinToastButton, ChatFrame1EditBox}) do
         assert(not frame:IsVisible(), frame.name .. ' should be hidden')
@@ -2196,12 +2269,29 @@ do
     assert(ChatFrame2Tab:IsVisible() and ChatFrame2Tab:GetParent() == alternateParent)
     assert(ChatFrame11:IsVisible() and ChatFrame11Tab:IsVisible() and not ChatFrame1EditBox:IsShown())
     assert(GeneralDockManager:IsVisible() and QuickJoinToastButton:IsVisible())
+    assert(not social:IsVisible(), 'do not duplicate the stock Social button')
     assert(ChatFrame2Minimized:IsVisible() and ChatFrame2Minimized:GetParent() == UIParent)
     setHidden(true); assert(not ChatFrame1:IsVisible() and not ChatFrame2Tab:IsVisible())
     setHidden(false); assert(ChatFrame1:IsVisible() and ChatFrame2Tab:IsVisible())
 
+    for _, layout in pairs(stockDB) do
+        if type(layout) == 'table' and layout.state then layout.state = 'docked' end
+    end
+    stockDB.global.buttonCorner = 'BELOWRIGHT'
+    stockDB.stack.x = 400
     initialize(stockDB)
     assert(not findToggle():GetChecked() and ChatFrame1:IsVisible(), 'opt-out must survive reload')
+    toggle, social = findToggle(), findSocialButton()
+    sharedMenu = findSharedMenu()
+    assert(not social:IsVisible() and not sharedMenu:IsVisible())
+    setHidden(true)
+    assert(social:IsVisible() and not sharedMenu:IsVisible(), 'Social must work without any minimized chats')
+    assert(social.points.CENTER[3] == 216 and social.points.CENTER[4] == -166,
+        'the saved position must survive reload and changes to the stack position')
+    social:fire('OnClick', 'LeftButton'); assert(socialClicks == 3 and socialOpen)
+    setHidden(false)
+    ToggleFriendsFrame, FRIEND_TAB_FRIENDS = nil, nil
+    BNGetNumFriends = oldNumFriends
 end
 
 -- Expanded WoW: Forever routes: membership, quiet notices, opt-in filters and identity-based pins.

@@ -1759,8 +1759,13 @@ loader:SetScript("OnEvent", function(self, _, loadedAddon)
             shared.refresh()
         end)
     end)
+    local setStockChatHidden = addon.CreateStockChatVisibility(global.hideStockChat)
+    local setSocialButtonShown
     local category = addon.RegisterGlobalSettings(addonName, global, {
-        setStockChatHidden = addon.CreateStockChatVisibility(global.hideStockChat),
+        setStockChatHidden = function(hidden)
+            setStockChatHidden(hidden)
+            if setSocialButtonShown then setSocialButtonShown(hidden) end
+        end,
         getPin = function() return stack:GetPin() end,
         setPin = function(value) stack:SetPin(value) end,
         placeButtons = function()
@@ -1814,5 +1819,6 @@ loader:SetScript("OnEvent", function(self, _, loadedAddon)
         })
     end
     stack:Start()
+    setSocialButtonShown = addon.CreateSocialButton(global, shared.getHeaderPosition())
     addon.RegisterChatInputBindings(global, whispers)
 end)

@@ -10,6 +10,8 @@ Extract a release ZIP into `Interface/AddOns` so the manifest is at `Interface/A
 
 StackChat replaces BetterChat. Exit WoW before upgrading and remove the old `Interface/AddOns/BetterChat` folder so both addons don't run at once. To keep your layout and settings, back up `WTF/Account/<account>/SavedVariables/BetterChat.lua`, copy it to `StackChat.lua` in the same directory, and change the top-level assignment from `BetterChatDB =` to `StackChatDB =`. Do not overwrite an existing `StackChat.lua` unless you intend to replace those settings. WoW does not automatically load saved settings from the old addon's file.
 
+When **Hide stock WoW chat** is enabled, click the **Social** icon next to the stack to open WoW’s built-in Friends tab. To move it independently of the stack, right-click it, choose **Unlock**, drag it, then right-click and choose **Lock** to save its position.
+
 ## Whispers
 
 In separate-chat mode, StackChat starts with no whisper windows if the character has no saved conversations. Incoming whispers create a conversation for that player and show a notification without opening the history window. Press **R** (the default Reply binding) to type a reply in that conversation. Click its chat button to show or hide its history.
