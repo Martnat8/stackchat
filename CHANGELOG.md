@@ -11,6 +11,7 @@
 - Add a Delete button to each hidden whisper row that removes the conversation and its local history after confirmation.
 - Label the Shared menu sections Open and Notify.
 - Return minimized whispers to the stack on new messages in either direction and remove the per-contact Alerts checkbox.
+- Allow an explicitly authorized release to publish its pending commits and tag in one atomic push.
 
 ## [0.1.0b4] - 2026-12-06
 

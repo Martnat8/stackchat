@@ -28,6 +28,7 @@
 ## Release authorization
 
 - Do not commit, tag, push, or publish without explicit authorization. Only the upstream repository owner may authorize a release; verify identity from authenticated GitHub metadata (`gh api user --jq .login`) or ask for clarification. Do not infer ownership from local identity, Git author information, or a fork namespace.
-- Confirm release type, version, clean and synchronized `main`, and the upstream remote before running the helper. Ask separately before pushing an approved local release. Use `git push --atomic origin main vVERSION`; never force-push a release tag.
+- Confirm the release type, next version, and upstream remote before running the helper. Require a clean `main` tree and index, verify that the current upstream `main` is an ancestor of local `main`, and check that all unpublished commits belong in the release. Local `main` may be ahead; do not push source commits separately just to synchronize it.
+- An explicit request from the verified owner to create and push a release authorizes both steps without a second confirmation. If only local release creation is authorized, ask before pushing. Publish with `git push --atomic origin main vVERSION`; never force-push a release tag.
 - A newly created owner-pushed tag on `main` triggers packaging. GitHub uses the full changelog as the release notes and marks `bN` tags as pre-releases. Normal merges do not publish.
 - Configure GitHub to require `pr-version`, `changelog`, and `validate` on PRs, restrict creation of `v*` tags to the owner, block updates/deletions, and enable immutable releases if available. Workflow checks do not replace repository rulesets.
