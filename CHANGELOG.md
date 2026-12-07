@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.0b5] - 2026-12-07
+
 - Add Raid, Instance, and session-only Officer chats; add minimized Encounter, Battleground Updates, and Progression feeds.
 - Add chat filters for NPC dialogue, built-in emotes, guild extras, and Battle.net notices; route delivery feedback without starting a new whisper conversation.
 - Pin joined channels and linked community streams independently of their numbered slots, manage channel notices, and opt in to voice transcripts.
