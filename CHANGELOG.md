@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.0b6] - 2026-12-07
+
 - Add a movable Social button with Blizzard’s original icon and online-friend count while stock chat is hidden.
 - Grey out the Social icon and suppress its hover and press effects while it is unlocked.
 
