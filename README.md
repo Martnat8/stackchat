@@ -14,7 +14,9 @@ StackChat replaces BetterChat. Exit WoW before upgrading and remove the old `Int
 
 In separate-chat mode, StackChat starts with no whisper windows if the character has no saved conversations. Incoming whispers create a conversation for that player and show a notification without opening the history window. Press **R** (the default Reply binding) to type a reply in that conversation. Click its chat button to show or hide its history.
 
-A conversation moves to **Shared** after 60 minutes hidden without a whisper sent or received. Visible conversations stay open. On reload or login, StackChat restores the character’s whisper windows, including minimized ones in Shared. Conversations with existing scrollback from earlier builds also appear, even if their window layout was not saved. Contacts without a reliable identity are session-only.
+A conversation moves to **Shared** after 60 minutes hidden without a whisper sent or received. Visible conversations stay open. Sending or receiving a new whisper brings a minimized conversation back to the stack without opening its chat window. Choose **Whispers** in the Shared menu to see hidden conversations, newest first, with the date of the last sent or received message. Click a contact to open its chat, or choose **Delete** to remove that conversation and its StackChat history. Dates are kept even if scrollback is off; a dash means no date is available.
+
+On reload or login, StackChat restores the character’s whisper windows, including minimized ones. Conversations with existing scrollback from earlier builds also appear, even if their window layout was not saved. Contacts without a reliable identity are session-only.
 
 To use one collective **Whispers** chat instead, turn off **Separate whispers by player** in StackChat settings and reload the UI.
 

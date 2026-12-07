@@ -1,5 +1,7 @@
 -- Run from the repository root with: lua tests/minimized.lua
 local frames, sent, menu, menuOwner = {}, {}, nil, nil
+local confirmation
+function StaticPopup_ShowCustomGenericConfirmation(data) confirmation = data end
 local function menuDescription(items, choices)
     return {
         CreateRadio = function(_, label, selected, select, value)
@@ -30,11 +32,11 @@ local function menuAction(label, first, last)
     end
     error('menu action not found: ' .. label)
 end
-local function notificationsIndex()
+local function notifyIndex()
     for i, item in ipairs(menu) do
-        if item.kind == 'title' and item.label == 'Notifications' then return i end
+        if item.kind == 'title' and item.label == 'Notify' then return i end
     end
-    error('Notifications section not found')
+    error('Notify section not found')
 end
 local x, y = 0, 0
 local now = 100
@@ -47,7 +49,7 @@ local function advanceToast(toast, delta, incoming)
 end
 local function widget(kind, name, parent)
     local f = { kind = kind, name = name, parent = parent, scripts = {}, events = {},
-        points = {}, messages = {}, parts = {}, shown = true, alpha = 1, w = 0, h = 0, text = '' }
+        points = {}, messages = {}, messageColors = {}, parts = {}, shown = true, alpha = 1, w = 0, h = 0, text = '' }
     local function fire(self, event, ...)
         -- The intrinsic dropdown handles mouse-down independently of the addon scripts.
         if kind == 'DropdownButton' and self:IsEnabled() and event == 'OnMouseDown' and (...) == 'LeftButton' then
@@ -122,13 +124,20 @@ local function widget(kind, name, parent)
     function f:GetTextColor() return unpack(rawget(self, 'color') or { 1, .8, .4 }) end
     function f:SetTextColor(...) self.color = { ... } end
     function f:AddMessage(t, ...)
-        table.insert(self.messages, t); self.messageColor = { ... }
-        if self.maxLines and #self.messages > self.maxLines then table.remove(self.messages, 1) end
+        self.messageColor = { ... }
+        table.insert(self.messages, t); table.insert(self.messageColors, self.messageColor)
+        if self.maxLines and #self.messages > self.maxLines then
+            table.remove(self.messages, 1); table.remove(self.messageColors, 1)
+        end
     end
-    function f:Clear() self.messages = {} end
+    function f:Clear() self.messages, self.messageColors, self.scrollOffset = {}, {}, 0 end
+    function f:GetScrollOffset() return rawget(self, 'scrollOffset') or 0 end
+    function f:SetScrollOffset(offset) self.scrollOffset = offset end
     function f:SetMaxLines(limit)
         self.maxLines = limit
-        while #self.messages > limit do table.remove(self.messages, 1) end
+        while #self.messages > limit do
+            table.remove(self.messages, 1); table.remove(self.messageColors, 1)
+        end
     end
     function f:SetCursorPosition(n) self.cursor = n end
     function f:GetCursorPosition() return math.min(rawget(self, 'cursor') or #self.text, #self.text) end
@@ -285,24 +294,61 @@ local function listChats(expected)
     assert(dropdown:IsMenuOpen(), 'the intrinsic dropdown should open on mouse-down')
     releaseLeft(dropdown)
     assert(dropdown:IsMenuOpen(), 'releasing the mouse button must not close the dropdown')
-    local notifications = notificationsIndex()
-    assert(menu[notifications - 1].kind == 'divider')
+    assert(menu[1].kind == 'title' and menu[1].label == 'Open')
+    local notify = notifyIndex()
+    assert(menu[notify - 1].kind == 'divider')
     expected = expected .. ', Encounter, Progression'
-    assert(menuLabels(menu, 1, notifications - 2) == expected, menuLabels(menu, 1, notifications - 2))
-    assert(menuLabels(menu, notifications + 1, #menu, true) == expected)
+    assert(menuLabels(menu, 2, notify - 2) == expected, menuLabels(menu, 2, notify - 2))
+    assert(menuLabels(menu, notify + 1, #menu, true) == expected)
     click(UIParent)
     assert(not dropdown:IsMenuOpen(), 'clicking outside should dismiss the dropdown')
 end
 local function pickChat(title, notification, dimmed)
     assert(dropdown:IsVisible())
     click(dropdown)
-    local heading = notificationsIndex()
+    local heading = notifyIndex()
     local label = dimmed and ('|cff808080' .. title .. '|r') or title
-    local action = notification and menuAction(label, heading + 1) or menuAction(label, 1, heading - 2)
+    local action = notification and menuAction(label, heading + 1) or menuAction(label, 2, heading - 2)
     dropdown:CloseMenu()
     action()
     assert(not dropdown:IsMenuOpen(), 'selecting a menu entry should dismiss the dropdown')
     tick()
+end
+
+local function openHiddenWhispers(...)
+    local owner
+    for _, f in ipairs(frames) do
+        if f.kind == 'DropdownButton' and f.parent.parts[1] and f.parent.parts[1]:GetText() == 'Shared' then owner = f; break end
+    end
+    assert(owner:IsVisible())
+    click(owner)
+    assert(menu[1].kind == 'title' and menu[1].label == 'Open')
+    local found = 0
+    for _, item in ipairs(menu) do
+        local label = item.label:gsub('^|cff808080(.*)|r$', '%1')
+        if label == 'Whispers' then found = found + 1 end
+        for i = 1, select('#', ...) do assert(label ~= select(i, ...), 'individual whispers should not be in the Shared menu') end
+    end
+    assert(found == 1, 'Shared must contain exactly one Whispers entry')
+    local action = menuAction('Whispers')
+    owner:CloseMenu()
+    action()
+    for _, f in ipairs(frames) do
+        if f.name == 'StackChatHiddenWhispers' then assert(f:IsVisible()); return f end
+    end
+    error('Hidden whispers picker missing')
+end
+
+local function visibleWhisperRows(picker)
+    local rows = {}
+    for _, f in ipairs(frames) do
+        if f.parent == picker and f.kind == 'Button' and f.parts[2] and f:IsVisible() then rows[#rows + 1] = f end
+    end
+    return rows
+end
+
+local function whisperRow(picker, title)
+    for _, row in ipairs(visibleWhisperRows(picker)) do if row.parts[1]:GetText() == title then return row end end
 end
 assert(dropdown:IsVisible() and sharedTitle:IsVisible() and headerOffset() > offset(localChat))
 assert(not general.shown and not trade.shown and not system.shown)
@@ -1185,7 +1231,24 @@ do
     end
     GetLocale = function() return locale end
     CALENDAR_FULLDATE_MONTH_NAMES = { [12] = 'décembre' }
-    issecretvalue = function(value) return value == 'restricted' end
+    issecretvalue = function(value) return value == 'restricted' or value == 'Player-Restricted' end
+    local oldPlayerInfo, oldColors, oldLink = GetPlayerInfoByGUID, RAID_CLASS_COLORS, GetPlayerLink
+    local oldGuildColor, oldWhisperColor, oldColorAPI = ChatTypeInfo.GUILD, ChatTypeInfo.WHISPER_INFORM, C_ChatInfo.GetColorForChatType
+    local nativeGuildColor = { r = .25, g = 1, b = .25 }
+    ChatTypeInfo.GUILD = { r = 1, g = 1, b = 1 } -- Blizzard's placeholder before chat settings load.
+    C_ChatInfo.GetColorForChatType = function(chatType)
+        if chatType == 'GUILD' then return nativeGuildColor end
+    end
+    ChatTypeInfo.WHISPER_INFORM = { r = 1, g = .4, b = 1 }
+    GetPlayerInfoByGUID = function(guid)
+        if guid == 'Player-1-ABCD' then return 'Mage', 'MAGE' end
+        assert(guid == 'Player-1-EFAB', 'do not inspect restricted GUIDs')
+        return 'Unknown', 'restricted'
+    end
+    RAID_CLASS_COLORS = { MAGE = { WrapTextInColorCode = function(_, name) return '|cff3fc7eb' .. name .. '|r' end } }
+    GetPlayerLink = function(name, label, lineID, chatType)
+        return '|Hplayer:' .. name .. (lineID and ':' .. lineID .. ':' .. chatType .. ':' or '') .. '|h' .. label .. '|h'
+    end
     local function advance(seconds)
         now = now + seconds
         for _, timer in ipairs(timers) do
@@ -1195,10 +1258,10 @@ do
             end
         end
     end
-    local function emit(event, text, sender, accountID)
+    local function emit(event, text, sender, accountID, guid, lineID)
         for _, f in ipairs(frames) do
             if f.events[event] then
-                f:fire('OnEvent', event, text, sender, nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,accountID)
+                f:fire('OnEvent', event, text, sender, nil,nil,nil,nil,nil,nil,nil,nil,lineID,guid,accountID)
             end
         end
     end
@@ -1237,7 +1300,7 @@ do
         for _, f in ipairs(frames) do
             if f.kind == 'DropdownButton' and f.parent.parts[1] and f.parent.parts[1]:GetText() == 'Shared' then
                 click(f)
-                local restore = menuAction(title, 1, notificationsIndex() - 2)
+                local restore = menuAction(title, 2, notifyIndex() - 2)
                 f:CloseMenu()
                 restore()
                 assert(window:IsVisible())
@@ -1251,7 +1314,7 @@ do
         assert(#frame.messages == #expected, table.concat(frame.messages, ' | '))
         for i, text in ipairs(expected) do assert(frame.messages[i]:find(text, 1, true), frame.messages[i]) end
     end
-    local db = { guildSettings = { hiddenMessageMode = 'none' },
+    local db = { guildSettings = { hiddenMessageMode = 'none', showLastNames = false },
         guildChat = { shown = false }, partyChat = { shown = false }, localChat = { shown = false } }
     initialize(db)
     local saved = db.scrollback
@@ -1264,23 +1327,24 @@ do
         local enabled, limit = settings(title)
         assert(not enabled:GetChecked() and not limit:IsEnabled() and limit:GetText() == '50')
     end
-    emit('CHAT_MSG_GUILD', 'A-guild-1', 'Sender')
+    local guildText = 'A-guild-1 |cff0070dd|Hitem:117|h[Tough Jerky]|h|r available'
+    emit('CHAT_MSG_GUILD', guildText, 'Guild Mage-Realm', nil, 'Player-1-ABCD', 17)
     local guildEntries = saved.guildSettings.chats['guild-one']
     local sessionA = guildEntries[1].session
     assert(guildEntries[1].date == 261206 and sessionA:match('^[A-Za-z0-9]+$') and #sessionA == 6)
-    emit('CHAT_MSG_GUILD', 'A-guild-2', 'Sender')
+    emit('CHAT_MSG_GUILD', 'A-guild-2', 'Sender', nil, 'Player-Restricted')
     emit('CHAT_MSG_GUILD', 'restricted', 'Sender')
     emit('CHAT_MSG_GUILD', 'restricted sender must not save', 'restricted')
-    emit('CHAT_MSG_PARTY', 'A-party', 'Sender')
+    emit('CHAT_MSG_PARTY', 'A-party', 'Sender', nil, 'Player-1-EFAB')
     emit('CHAT_MSG_LOOT', 'A-loot')
     emit('CHAT_MSG_SAY', 'A-local-disabled', 'Sender')
     emit('CHAT_MSG_WHISPER', 'John-old', 'John')
     emit('CHAT_MSG_WHISPER', 'John-first', 'John')
-    emit('CHAT_MSG_WHISPER_INFORM', 'John-second', 'John')
+    emit('CHAT_MSG_WHISPER_INFORM', 'John-second', 'John', nil, 'Player-1-ABCD', 18)
     emit('CHAT_MSG_WHISPER', 'Jane-old', 'Jane')
     emit('CHAT_MSG_WHISPER', 'Jane-first', 'Jane')
     emit('CHAT_MSG_WHISPER', 'Jane-second', 'Jane')
-    emit('CHAT_MSG_BN_WHISPER', 'A-BNet', 'Display Friend', 41)
+    emit('CHAT_MSG_BN_WHISPER', 'A-BNet', 'Display Friend', 41, 'Player-1-ABCD')
     emit('CHAT_MSG_BN_WHISPER', 'A-no-stable-ID', 'Anonymous', 99)
     assert(#guildEntries == 1 and not saved.partySettings and not saved.lootSettings and not saved.whisperSettings)
     advance(.99)
@@ -1305,6 +1369,7 @@ do
     end
 
     -- A different character in the same guild sees the guild scrollback, but not any private history.
+    GetPlayerInfoByGUID = nil -- The sender need not be known to the client after reload.
     character = 'Player-B'
     local reads = 0
     guildEntries = saved.guildSettings.chats['guild-one']
@@ -1320,7 +1385,18 @@ do
     contains(guildHistory, 'B-guild-evening')
     assert(reads == 0, 'receiving in a hidden chat must not load old history')
     click(chatButton(guildWindow))
-    contains(guildHistory, 'A-guild-1', 'A-guild-2', '---', 'B-guild-evening')
+    contains(guildHistory, 'A-guild-1', '[Sender]|h A-guild-2', '---', 'B-guild-evening')
+    local function hasColor(frame, line, r, g, b)
+        local color = frame.messageColors[line]
+        return color[1] == r and color[2] == g and color[3] == b
+    end
+    assert(hasColor(guildHistory, 1, .25, 1, .25), 'use native Guild RGB even if ChatTypeInfo still says white')
+    assert(guildHistory.messages[1] == '|Hplayer:Guild Mage-Realm|h[|cff3fc7ebGuild|r]|h ' .. guildText)
+    assert(watched.senderClass == 'MAGE' and not watched.guid and not watched.lineID)
+    local bnSaved = saved.whisperSettings.chats['Player-A/bn:stablefriend#1234'][1]
+    assert(not bnSaved.senderClass and not bnSaved.guid and not bnSaved.bnetAccountID)
+    assert(not saved.guildSettings.chats['guild-one'][2].senderClass)
+    assert(not saved.partySettings.chats['Player-A/partyChat'][1].senderClass, 'never save a restricted class')
     assert(reads > 0 and guildHistory.messages[3] == '---')
     local nextSession = saved.guildSettings.chats['guild-one'][3].session
     assert(nextSession ~= sessionA)
@@ -1342,6 +1418,8 @@ do
     saved.guildSettings.chats['guild-one'][1] = watched
 
     -- Reload the first character into an already-open guild chat, with club identity not yet available.
+    db.guildSettings.showLastNames = true
+    nativeGuildColor = nil -- Simulate a reload where neither colour source is ready yet.
     character, today, guildID = 'Player-A', '261208', nil
     initialize(db)
     guildHistory, guildWindow = historyFor('CHAT_MSG_GUILD')
@@ -1350,8 +1428,21 @@ do
     guildID = 'guild-one'
     emit('INITIAL_CLUBS_LOADED')
     contains(guildHistory, 'A-guild-1', 'A-guild-2', '---', 'B-guild-evening', 'B-guild-morning')
+    local classLine = '|Hplayer:Guild Mage-Realm|h[|cff3fc7ebGuild Mage-Realm|r]|h ' .. guildText
+    assert(guildHistory.messages[1] == classLine and hasColor(guildHistory, 1, 1, 1, 1))
+    guildHistory:SetScrollOffset(2)
+    for _, f in ipairs(frames) do
+        if f.events.UPDATE_CHAT_COLOR then f:fire('OnEvent', 'UPDATE_CHAT_COLOR', 'guild', .2, .6, 1) end
+    end
+    advance(0)
+    assert(hasColor(guildHistory, 1, .2, .6, 1) and hasColor(guildHistory, 2, .2, .6, 1)
+        and hasColor(guildHistory, 4, .2, .6, 1), 'recolour existing Guild lines after settings arrive')
+    assert(hasColor(guildHistory, 3, .65, .65, .65), 'session separators keep their neutral colour')
+    assert(guildHistory.messages[1] == classLine and #guildHistory.messages == 5 and guildHistory:GetScrollOffset() == 2)
+    assert(saved.guildSettings.chats['guild-one'][1] == watched and #saved.guildSettings.chats['guild-one'] == 4)
     emit('CHAT_MSG_GUILD', 'A-guild-today', 'Sender')
     assert(guildHistory.messages[6] == '--- Dec 8 2026')
+    assert(hasColor(guildHistory, 7, .2, .6, 1), 'live lines use the new RGB even before Blizzard updates ChatTypeInfo')
     locale = 'frFR'
     partyHistory, partyWindow = historyFor('CHAT_MSG_PARTY')
     if not partyWindow:IsVisible() then click(chatButton(partyWindow)) end
@@ -1363,12 +1454,14 @@ do
     emit('CHAT_MSG_WHISPER', 'A-John-new', 'John')
     johnHistory, _, johnButton = conversation('John')
     click(johnButton)
-    contains(johnHistory, 'John-second', '--- 8 décembre 2026', 'A-John-new')
+    contains(johnHistory, 'To |Hplayer:John|h[|cff3fc7ebJohn|r]|h John-second', '--- 8 décembre 2026', 'A-John-new')
+    assert(hasColor(johnHistory, 1, 1, .4, 1))
     emit('CHAT_MSG_BN_WHISPER', 'A-BNet-new', 'New Display Friend', 42)
     local bnHistory, _, bnButton = conversation('Display Friend')
     assert(not conversation('New Display Friend'), 'a different event account ID must reuse the restored chat')
     click(bnButton)
     contains(bnHistory, 'A-BNet', '--- 8 décembre 2026', 'A-BNet-new')
+    assert(not bnHistory.messages[1]:find('|cff3fc7eb', 1, true), 'Battle.net contacts have no character class color')
 
     guildID = 'guild-two'
     emit('PLAYER_GUILD_UPDATE')
@@ -1424,6 +1517,7 @@ do
 
     emit('CHAT_MSG_WHISPER', 'floated history', 'Floating Contact')
     emit('CHAT_MSG_WHISPER', 'minimized history', 'Shared Contact')
+    today = '261209'
     emit('CHAT_MSG_BN_WHISPER', 'hidden history', 'Battle.net Contact', 41)
     local _, floatWindow, floatButton = conversation('Floating Contact')
     local _, minWindow, minButton = conversation('Shared Contact')
@@ -1441,6 +1535,9 @@ do
     floating:ClearAllPoints(); floating:SetPoint('TOPLEFT', UIParent, 'TOPLEFT', 525, -100)
     titleHandle:fire('OnMouseUp', 'LeftButton')
     advance(1)
+    for _, record in ipairs(layouts.whisperWindows[character]) do
+        if record.title == 'Shared Contact' then record.layout.lastMessageDate = nil end -- Older roster schema.
+    end
 
     initialize(layouts)
     legacyHistory, legacyWindow, legacyButton = conversation('Legacy Contact')
@@ -1453,7 +1550,15 @@ do
     contains(floatHistory, 'floated history')
     local minHistory, restoredMin, restoredMinButton = conversation('Shared Contact')
     assert(not restoredMinButton:IsVisible() and #minHistory.messages == 0)
-    showFromShared(restoredMin, 'Shared Contact')
+    local picker = openHiddenWhispers('Shared Contact', 'Battle.net Contact')
+    local rows = visibleWhisperRows(picker)
+    assert(#rows == 2 and rows[1].parts[1]:GetText() == 'Battle.net Contact' and rows[2].parts[1]:GetText() == 'Shared Contact',
+        'include closed and minimized histories, exclude open histories, and sort newest first')
+    assert(rows[1].parts[2]:GetText() == '9 décembre 2026' and rows[2].parts[2]:GetText() == '8 décembre 2026')
+    assert(#minHistory.messages == 0, 'reading the date must not load the history')
+    assert(not child(rows[1], 'CheckButton') and not child(rows[2], 'CheckButton'), 'hidden whispers have no per-contact alert control')
+    click(rows[2])
+    assert(restoredMin:IsVisible() and not picker:IsVisible())
     contains(minHistory, 'minimized history')
     local battleHistory, battleWindow, battleButton = conversation('Battle.net Contact')
     assert(battleButton:IsVisible() and not battleWindow:IsVisible() and #battleHistory.messages == 0)
@@ -1484,17 +1589,74 @@ do
     assert(recipient == 42, 'resolve the current account ID, not the ID from the previous session')
     BNGetNumFriends, BNSendWhisper = oldBNCount, oldBNSend
 
+    contextAction(restoredMinButton, 'Minimize')
+    contextAction(battleButton, 'Minimize')
+    advance(1)
+    local histories = layouts.scrollback.whisperSettings.chats
+    local historyKey = 'Player-Layout/bn:stablefriend#1234'
+    assert(histories[historyKey][1].text == 'hidden history')
+    emit('CHAT_MSG_BN_WHISPER', 'saved before deletion', 'Battle.net Contact', 41)
+    local savedCount = #histories[historyKey]
+    emit('CHAT_MSG_BN_WHISPER', 'queued before deletion', 'Battle.net Contact', 41)
+    assert(#histories[historyKey] == savedCount, 'the latest message is still in the write batch')
+    local binding
+    for _, f in ipairs(frames) do if f.name == 'StackChatOpenChatButton' then binding = f; break end end
+    binding:fire('OnClick', 'MiddleButton')
+    assert(battleButton:IsVisible() and not battleWindow:IsVisible() and battleInput:HasFocus(),
+        'incoming Battle.net whispers restore the chat button and its local reply composer')
+    battleInput:SetText('draft for the conversation being deleted')
+    picker = openHiddenWhispers('Battle.net Contact', 'Shared Contact')
+    local deleteButton = child(whisperRow(picker, 'Battle.net Contact'), 'Button')
+    assert(deleteButton:GetText() == 'Delete')
+    click(deleteButton)
+    assert(confirmation.text_arg1 == 'Battle.net Contact' and confirmation.acceptText == 'Delete')
+    confirmation = nil -- Cancel: no accept callback.
+    assert(histories[historyKey] and whisperRow(picker, 'Battle.net Contact'))
+    local deleteToast
+    for _, f in ipairs(frames) do
+        if f.parent == battleWindow.parent and f.hyperlinks and f:IsVisible() then deleteToast = f; break end
+    end
+    assert(deleteToast, 'a notification for the selected chat is active')
+    click(deleteButton)
+    confirmation.callback(); confirmation = nil
+    assert(not whisperRow(picker, 'Battle.net Contact') and whisperRow(picker, 'Shared Contact'))
+    assert(not deleteToast:IsVisible(), 'the stack notification is removed')
+    assert(not conversation('Battle.net Contact') and not battleButton:IsVisible() and #battleHistory.messages == 0)
+    assert(not battleInput:HasFocus() and battleInput:GetText() == '', 'deleting the destination clears its draft')
+    local oldErrors, replyError = UIErrorsFrame
+    UIErrorsFrame = { AddMessage = function(_, text) replyError = text end }
+    binding:fire('OnClick', 'MiddleButton')
+    UIErrorsFrame = oldErrors
+    assert(not battleInput:HasFocus() and replyError:find('No incoming whisper', 1, true), 'Reply cannot target the deleted contact')
+    assert(not histories[historyKey] and histories['Player-Layout/player:shared contact'])
+    advance(1)
+    assert(not histories[historyKey], 'pending messages cannot recreate deleted history')
+    initialize(layouts)
+    assert(not conversation('Battle.net Contact') and conversation('Shared Contact'))
+    emit('CHAT_MSG_BN_WHISPER', 'new after deletion', 'Battle.net Contact', 42)
+    battleHistory, battleWindow, battleButton = conversation('Battle.net Contact')
+    click(battleButton)
+    contains(battleHistory, 'new after deletion')
+
     character = 'Player-Alt'
     initialize(layouts)
     assert(conversation('Alt Contact') and not conversation('Legacy Contact') and not conversation('Battle.net Contact'))
     inParty, inGuild = oldGroup, oldGuild
     C_Timer, UnitGUID, C_Club, C_BattleNet = oldTimer, oldGUID, oldClub, oldBattleNet
     date, GetLocale, CALENDAR_FULLDATE_MONTH_NAMES, now, issecretvalue = oldDate, oldLocale, oldMonths, oldNow, oldSecret
+    GetPlayerInfoByGUID, RAID_CLASS_COLORS, GetPlayerLink = oldPlayerInfo, oldColors, oldLink
+    ChatTypeInfo.GUILD, ChatTypeInfo.WHISPER_INFORM, C_ChatInfo.GetColorForChatType = oldGuildColor, oldWhisperColor, oldColorAPI
 end
 
--- Separate whispers start empty and expire only after an uninterrupted hour hidden and idle.
+-- Separate whispers expire after an hour hidden and idle, even across layout previews or reloads.
 do
-    local oldTimer, oldUtil, oldRealm = C_Timer, ChatFrameUtil, GetNormalizedRealmName
+    local oldTimer, oldUtil, oldRealm, oldTime, oldDate = C_Timer, ChatFrameUtil, GetNormalizedRealmName, time, date
+    local oldGUID, oldBattleNet = UnitGUID, C_BattleNet
+    time = function(value) return value and oldTime(value) or math.floor(now) end
+    local today = '261210'
+    date = function(format, ...) if format == '%y%m%d' then return today end; return oldDate(format, ...) end
+    UnitGUID = function() return 'Player-Idle' end
+    C_BattleNet = { GetAccountInfoByID = function() return { battleTag = 'Friend#1234' } end }
     local timers = {}
     C_Timer = { NewTimer = function(delay, callback)
         local timer = { time = now + delay, callback = callback, Cancel = function(self) self.cancelled = true end }
@@ -1512,7 +1674,7 @@ do
     end
     ChatFrameUtil = { SendTellWithMessage = function() error('unexpected native tell') end }
     GetNormalizedRealmName = function() return 'Realm' end
-    local db = {}
+    local db = { whisperSettings = { saveScrollback = false } }
     initialize(db)
     local function emit(event, text, sender, accountID)
         for _, f in ipairs(frames) do
@@ -1532,14 +1694,17 @@ do
         end
     end
     local openChat, toggle
-    for _, f in ipairs(frames) do
-        if f.name == 'StackChatOpenChatButton' then openChat = f end
-        if f.kind == 'DropdownButton' and f.parent.parts[1] and f.parent.parts[1].text == 'Shared' then dropdown = f end
-        if f.scripts.OnUpdate and f.parent == UIParent then driver = f end
-        for _, part in ipairs(f.parts) do
-            if part:GetText():find('Separate whispers by player', 1, true) then toggle = part.points.LEFT[1] end
+    local function findControls()
+        for _, f in ipairs(frames) do
+            if f.name == 'StackChatOpenChatButton' then openChat = f end
+            if f.kind == 'DropdownButton' and f.parent.parts[1] and f.parent.parts[1].text == 'Shared' then dropdown = f end
+            if f.scripts.OnUpdate and f.parent == UIParent then driver = f end
+            for _, part in ipairs(f.parts) do
+                if part:GetText():find('Separate whispers by player', 1, true) then toggle = part.points.LEFT[1] end
+            end
         end
     end
+    findControls()
     assert(toggle:GetChecked() and not db.whisperChat and not findConversation('Whispers') and #timers == 0)
     local initialFrames = #frames
     emit('CHAT_MSG_WHISPER', '', 'Ignored')
@@ -1565,10 +1730,23 @@ do
     assert(john:IsVisible(), 'a visible conversation must not minimize')
     click(button); advance(3599)
     assert(button:IsVisible() and not john:IsVisible(), 'the full hour starts when the chat is hidden')
+    contextAction(button, 'Unlock')
+    assert(john:IsVisible(), 'stack adjustment temporarily shows chat windows')
     advance(1)
-    assert(not button:IsVisible(), 'the idle hidden chat must minimize at one hour')
-    pickChat('John Tauren')
-    assert(john:IsVisible() and #history.messages == 2, 'Shared should restore the original history')
+    assert(john:IsVisible(), 'defer minimizing while the stack is unlocked')
+    contextAction(button, 'Lock'); advance(0)
+    assert(not button:IsVisible(), 'locking must not restart an expired whisper timer')
+    emit('CHAT_MSG_WHISPER', 'welcome back', 'John Tauren-Realm'); tick()
+    assert(button:IsVisible() and not john:IsVisible(), 'an incoming whisper restores the existing stack button, not the window')
+    assert(toast:IsVisible() and toast.parts[1]:GetText():find('welcome back', 1, true), 'the alert appears in the stack')
+    advance(3599)
+    assert(button:IsVisible(), 'restoring the chat starts a fresh idle hour')
+    advance(1)
+    assert(not button:IsVisible(), 'the restored chat still minimizes after another idle hour')
+    local picker = openHiddenWhispers('John Tauren')
+    click(whisperRow(picker, 'John Tauren'))
+    assert(john:IsVisible() and #history.messages == 3, 'Shared should restore the original and new history')
+    assert(history.messages[3]:find('welcome back', 1, true))
 
     ChatFrameUtil.SendTellWithMessage('Jane Moonglade-Realm', 'hi Jane')
     local jane, janeButton = findConversation('Jane Moonglade-Realm')
@@ -1587,7 +1765,7 @@ do
     advance(3599)
     assert(janeButton:IsVisible(), 'outgoing activity must restart the timer')
     advance(1)
-    assert(not janeButton:IsVisible() and john:IsVisible() and #history.messages == 2,
+    assert(not janeButton:IsVisible() and john:IsVisible() and #history.messages == 3,
         'conversations must keep independent timers and history')
 
     -- Reply through the typed shortcut as well, using the Battle.net account rather than a character name.
@@ -1603,15 +1781,66 @@ do
     assert(bnComposer:HasFocus() and not bn:IsVisible())
     bnComposer:SetText('BN reply'); bnComposer:fire('OnEnterPressed')
     assert(bnSent[1] == 42 and bnSent[2] == 'BN reply')
+    picker = openHiddenWhispers('Battle.net Friend')
+    assert(whisperRow(picker, 'Battle.net Friend').parts[2]:GetText() == 'Dec 10 2026')
+    today = '261211'
     emit('CHAT_MSG_BN_WHISPER_INFORM', 'BN reply', 'Renamed Friend', 42)
     assert(not findConversation('Renamed Friend') and #child(bn, 'ScrollingMessageFrame').messages == 2)
+    assert(whisperRow(picker, 'Battle.net Friend').parts[2]:GetText() == 'Dec 11 2026', 'a sent whisper updates an open picker')
     BNSendWhisper = oldBNSend
+    advance(1800)
+    timers = {} -- The old UI's timers do not survive a reload.
+    initialize(db)
+    findControls()
+    local restoredBN, restoredBNButton = findConversation('Battle.net Friend')
+    advance(1799)
+    assert(restoredBNButton:IsVisible() and not restoredBN:IsVisible())
+    advance(1)
+    assert(not restoredBNButton:IsVisible(), 'reload must not restart the idle hour for a hidden whisper')
+    picker = openHiddenWhispers('Battle.net Friend')
+    local restoredRow = whisperRow(picker, 'Battle.net Friend')
+    assert(restoredRow.parts[2]:GetText() == 'Dec 11 2026', 'the outgoing date survives reload with scrollback disabled')
+    emit('CHAT_MSG_BN_WHISPER_INFORM', '', 'Renamed Friend', 42)
+    assert(not restoredBNButton:IsVisible(), 'an empty event is not activity')
+    today = '261212'
+    emit('CHAT_MSG_BN_WHISPER_INFORM', 'sent after reload', 'Renamed Friend', 42); tick()
+    assert(restoredBNButton:IsVisible() and not restoredBN:IsVisible() and not findConversation('Renamed Friend'),
+        'a sent whisper restores the same chat to the stack after reload')
+    assert(restoredRow.parts[2]:GetText() == 'Dec 12 2026', 'the closed conversation stays listed with the updated date')
+    click(restoredRow)
+    assert(restoredBN:IsVisible(), 'Shared can still open the conversation after it returns to the stack')
+    assert(child(restoredBN, 'ScrollingMessageFrame').messages[1]:find('sent after reload', 1, true))
+
+    today = '261212'
+    for i = 1, 9 do emit('CHAT_MSG_WHISPER', 'hi', 'Contact ' .. i) end
+    ChatFrameUtil.SendTellWithMessage('No Messages', 'unsent draft')
+    picker = openHiddenWhispers('Contact 1', 'Contact 9', 'No Messages')
+    assert(#visibleWhisperRows(picker) == 8 and not whisperRow(picker, 'Contact 9'))
+    picker:fire('OnMouseWheel', -1)
+    assert(whisperRow(picker, 'No Messages').parts[2]:GetText() == '—', 'an unsent draft has no message date')
+    local draftWindow, draftButton = findConversation('No Messages')
+    local draftComposer = child(draftWindow.parent, 'EditBox')
+    assert(draftComposer:HasFocus())
+    contextAction(draftButton, 'Minimize')
+    local sharedDraft
+    for _, f in ipairs(frames) do if f.kind == 'EditBox' and f:HasFocus() then sharedDraft = f; break end end
+    assert(sharedDraft and sharedDraft ~= draftComposer and sharedDraft:GetText() == 'unsent draft')
+    click(child(whisperRow(picker, 'No Messages'), 'Button'))
+    confirmation.callback(); confirmation = nil
+    assert(not draftButton:IsVisible() and not draftComposer:HasFocus() and draftComposer:GetText() == '')
+    assert(not sharedDraft:HasFocus() and sharedDraft:GetText() == '', 'deleting a minimized chat clears its Shared draft')
+    assert(not whisperRow(picker, 'No Messages'), 'a closed chat can be deleted before it ever has a message')
+    local closedContact = findConversation('Contact 9')
+    click(whisperRow(picker, 'Contact 9'))
+    assert(closedContact:IsVisible() and not picker:IsVisible(), 'the picker also opens hidden histories still in the stack')
+
     toggle:SetChecked(false); toggle:fire('OnClick')
     assert(db.global.separateWhispers == false)
     initialize(db)
     local collective = findConversation('Whispers')
     assert(collective:IsVisible() and not findConversation('John Tauren') and not findConversation('Jane Moonglade-Realm'))
-    C_Timer, ChatFrameUtil, GetNormalizedRealmName = oldTimer, oldUtil, oldRealm
+    UnitGUID, C_BattleNet = oldGUID, oldBattleNet
+    C_Timer, ChatFrameUtil, GetNormalizedRealmName, time, date = oldTimer, oldUtil, oldRealm, oldTime, oldDate
 end
 
 -- The optional collective Whispers chat keeps its original history and reply behavior.
@@ -2052,7 +2281,7 @@ do
         for _, f in ipairs(frames) do
             if f.kind == 'DropdownButton' and f.parent.parts[1]:GetText() == 'Shared' then
                 f:SetMenuOpen(true)
-                local action = menuAction(title, 1, notificationsIndex() - 2)
+                local action = menuAction(title, 2, notifyIndex() - 2)
                 f:CloseMenu(); action(); return
             end
         end

@@ -290,7 +290,21 @@ function addon.CreateChatInput(layoutFrame, channel, shared, isMinimized, isAvai
             openInput(destination, activeInput:GetText(), activeInput:GetCursorPosition())
         end
     end
-    return input, updateInput, destination
+    local function unregister()
+        closeInput(input)
+        targets[input] = nil
+        if shared.input and targets[shared.input] == destination then
+            closeInput(shared.input)
+            targets[shared.input] = nil
+        end
+        if lastDestination == destination then lastDestination = nil end
+        for command in pairs(channel.commands or {}) do
+            if commandRoutes[command] and commandRoutes[command].destination == destination then commandRoutes[command] = nil end
+        end
+        table.remove(destinations, destination.index)
+        for i = destination.index, #destinations do destinations[i].index = i end
+    end
+    return input, updateInput, destination, unregister
 end
 function addon.RegisterChatInputBindings(options, whispers)
     -- The first registered destination is Local, the default for Enter and /.

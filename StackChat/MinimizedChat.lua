@@ -4,7 +4,116 @@ local INPUT_GAP, INPUT_LABEL_WIDTH = 6, 96
 local FADE_IN_SECONDS, FADE_OUT_SECONDS = 0.3, 2
 local TITLE_GAP, CHAT_BACKGROUND_ALPHA = 5, 0.20
 
-function addon.CreateMinimizedChat(stack, global, padding)
+local WHISPER_ROWS, WHISPER_ROW_HEIGHT = 8, 27
+
+local function createWhisperPicker(chats, formatDate)
+    local frame = CreateFrame("Frame", "StackChatHiddenWhispers", UIParent, "BasicFrameTemplate")
+    frame:SetSize(442, 82 + WHISPER_ROWS * WHISPER_ROW_HEIGHT)
+    frame:SetPoint("CENTER")
+    frame:SetFrameStrata("DIALOG")
+    frame:SetClampedToScreen(true)
+    frame:EnableMouse(true)
+    frame:EnableMouseWheel(true)
+    frame:Hide()
+    if UISpecialFrames then table.insert(UISpecialFrames, "StackChatHiddenWhispers") end
+
+    local function label(owner, text, point, x, y, font)
+        local field = owner:CreateFontString(nil, "ARTWORK", font or "GameFontNormalSmall")
+        field:SetPoint(point, owner, point, x, y)
+        field:SetText(text)
+        return field
+    end
+    label(frame, "Whispers", "TOP", 0, -5, "GameFontNormal")
+    label(frame, "Contact", "TOPLEFT", 18, -32)
+    label(frame, "Last message", "TOPLEFT", 236, -32)
+    local empty = label(frame, "No hidden whispers", "CENTER", 0, 0, "GameFontHighlight")
+    local pageLabel = label(frame, "", "BOTTOM", 0, 14)
+
+    local function pagingButton(text, point, x)
+        local button = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+        button:SetPoint(point, frame, point, x, 9)
+        button:SetSize(84, 23)
+        button:SetText(text)
+        return button
+    end
+    local previous = pagingButton("Previous", "BOTTOMLEFT", 14)
+    local nextPage = pagingButton("Next", "BOTTOMRIGHT", -14)
+    local rows, entries, page = {}, {}, 1
+    for i = 1, WHISPER_ROWS do
+        local row = CreateFrame("Button", nil, frame)
+        row:SetPoint("TOPLEFT", frame, "TOPLEFT", 14, -48 - (i - 1) * WHISPER_ROW_HEIGHT)
+        row:SetSize(414, WHISPER_ROW_HEIGHT)
+        row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+        local name = label(row, "", "LEFT", 4, 0, "GameFontHighlight")
+        name:SetWidth(212)
+        name:SetJustifyH("LEFT")
+        name:SetWordWrap(false)
+        local day = label(row, "", "LEFT", 222, 0, "GameFontHighlightSmall")
+        local item = { row = row, name = name, day = day }
+        rows[i] = item
+        row:SetScript("OnClick", function()
+            frame:Hide()
+            item.chat.openWhisper()
+        end)
+        local delete = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+        delete:SetPoint("RIGHT", row, "RIGHT", -5, 0)
+        delete:SetSize(62, 22)
+        delete:SetText(DELETE or "Delete")
+        delete:SetScript("OnClick", function()
+            local chat = item.chat
+            StaticPopup_ShowCustomGenericConfirmation({
+                text = "Delete the whisper chat with %s and its StackChat history?",
+                text_arg1 = chat.title,
+                acceptText = DELETE or "Delete",
+                cancelText = CANCEL or "Cancel",
+                showAlert = true,
+                callback = chat.deleteWhisper,
+            })
+        end)
+    end
+
+    local function draw()
+        local pages = math.max(1, math.ceil(#entries / WHISPER_ROWS))
+        page = math.max(1, math.min(page, pages))
+        for i, item in ipairs(rows) do
+            local chat = entries[(page - 1) * WHISPER_ROWS + i]
+            item.chat = chat
+            if chat then
+                local day = chat.whisperLayout.lastMessageDate
+                item.name:SetText(chat.title)
+                item.day:SetText(day and formatDate(day) or "—")
+            end
+            item.row:SetShown(chat ~= nil)
+        end
+        empty:SetShown(#entries == 0)
+        pageLabel:SetText(pages > 1 and ("%d / %d"):format(page, pages) or "")
+        previous:SetShown(pages > 1)
+        nextPage:SetShown(pages > 1)
+        previous:SetEnabled(page > 1)
+        nextPage:SetEnabled(page < pages)
+    end
+    previous:SetScript("OnClick", function() page = page - 1; draw() end)
+    nextPage:SetScript("OnClick", function() page = page + 1; draw() end)
+    frame:SetScript("OnMouseWheel", function(_, delta) page = page + (delta > 0 and -1 or 1); draw() end)
+
+    local function refresh()
+        entries = {}
+        for _, chat in ipairs(chats) do
+            if chat.isWhisperHidden and chat.isWhisperHidden() then entries[#entries + 1] = chat end
+        end
+        table.sort(entries, function(a, b)
+            local ad, bd = a.whisperLayout.lastMessageDate or 0, b.whisperLayout.lastMessageDate or 0
+            if ad ~= bd then return ad > bd end
+            if a.title ~= b.title then return a.title < b.title end
+            return a.registrationIndex < b.registrationIndex
+        end)
+        draw()
+    end
+    frame:SetScript("OnShow", function() page = 1; refresh() end)
+    return frame, refresh
+end
+
+function addon.CreateMinimizedChat(stack, global, padding, formatDate)
     local host = CreateFrame("Frame", nil, UIParent)
     local toast = CreateFrame("Frame", nil, host)
     toast:SetAllPoints()
@@ -51,32 +160,48 @@ function addon.CreateMinimizedChat(stack, global, padding)
     local title = header:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     title:SetText("Shared")
 
-    local chats = {}
+    local chats, whisperPicker, refreshWhisperPicker = {}
+    local function showWhispers()
+        if not whisperPicker then whisperPicker, refreshWhisperPicker = createWhisperPicker(chats, formatDate) end
+        whisperPicker:Show()
+    end
+    function shared.refreshWhispers()
+        if whisperPicker and whisperPicker:IsShown() then refreshWhisperPicker() end
+    end
     function shared.updateHeader(closeMenu)
         if closeMenu and dropdown:IsMenuOpen() then dropdown:CloseMenu() end
+        local show = false
         for _, chat in ipairs(chats) do
-            if chat.isMinimized() then header:Show(); return end
+            if chat.isMinimized() or (chat.isWhisperHidden and chat.isWhisperHidden()) then show = true; break end
         end
-        header:Hide()
+        if header:IsShown() ~= show then
+            header:SetShown(show)
+            stack:Invalidate()
+        end
+        shared.refreshWhispers()
     end
     function shared.addChat(chat)
         chats[#chats + 1] = chat
         shared.updateHeader()
     end
     dropdown:SetupMenu(function(_, description)
-        local hasMinimized = false
+        description:CreateTitle("Open")
+        local hasWhispers, hasMinimized
         for _, chat in ipairs(chats) do
-            if chat.isMinimized() then
+            if chat.isWhisperHidden then
+                hasWhispers = hasWhispers or chat.isWhisperHidden()
+            elseif chat.isMinimized() then
                 description:CreateButton(chat.title, chat.restore)
                 hasMinimized = true
             end
         end
+        if hasWhispers then description:CreateButton("Whispers", showWhispers) end
         if not hasMinimized then return end
 
         description:CreateDivider()
-        description:CreateTitle("Notifications")
+        description:CreateTitle("Notify")
         for _, chat in ipairs(chats) do
-            if chat.isMinimized() then
+            if not chat.isWhisperHidden and chat.isMinimized() then
                 local label = chat.title
                 if chat.getHiddenMessageMode() ~= "notification" then
                     label = "|cff808080" .. label .. "|r"
@@ -203,6 +328,14 @@ function addon.CreateMinimizedChat(stack, global, padding)
         end
         last = write - 1
         if current and current.owner == owner then showNext(GetTime()) end
+    end
+
+    function shared.removeChat(chat)
+        shared.remove(chat)
+        for i, candidate in ipairs(chats) do
+            if candidate == chat then table.remove(chats, i); break end
+        end
+        shared.updateHeader(true)
     end
 
     toast:SetScript("OnUpdate", function()

@@ -5,6 +5,13 @@
 - Add Raid, Instance, and session-only Officer chats; add minimized Encounter, Battleground Updates, and Progression feeds.
 - Add chat filters for NPC dialogue, built-in emotes, guild extras, and Battle.net notices; route delivery feedback without starting a new whisper conversation.
 - Pin joined channels and linked community streams independently of their numbered slots, manage channel notices, and opt in to voice transcripts.
+- Preserve player class colors and chat text colors when restoring saved scrollback.
+- Auto-minimize hidden whisper chats after an hour of inactivity even if the UI was reloaded or the stack was temporarily unlocked.
+- Group hidden whisper conversations under one Shared entry with the last message date for each contact.
+- Add a Delete button to each hidden whisper row that removes the conversation and its local history after confirmation.
+- Label the Shared menu sections Open and Notify.
+- Return minimized whispers to the stack on new messages in either direction and remove the per-contact Alerts checkbox.
+
 ## [0.1.0b4] - 2026-12-06
 
 - Open whispers in separate chats by default, restore their per-character windows on reload, and minimize them after 60 minutes hidden without new whispers. Turn this off in StackChat settings to keep one Whispers chat.

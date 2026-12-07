@@ -5,6 +5,7 @@ local HISTORY_LIMIT = 120
 local DEFAULT_SCROLLBACK_LIMIT = 50
 addon.MAX_SCROLLBACK_LIMIT = 500
 local DEFAULT_WINDOW_SECONDS = 10
+local WHISPER_IDLE_SECONDS = 60 * 60
 local FADE_IN_SECONDS, FADE_OUT_SECONDS = 0.3, 2
 local HIDDEN_MODES = { notification = true, window = true, none = true }
 local CHAT_STATES = { docked = true, floating = true, minimized = true }
@@ -65,6 +66,14 @@ end
 
 local function publicString(value)
     return not (issecretvalue and issecretvalue(value)) and type(value) == "string" and value ~= "" and value or nil
+end
+
+local function playerClass(guid)
+    guid = publicString(guid)
+    if GetPlayerInfoByGUID and guid and guid:match("^Player%-") then
+        local _, class = GetPlayerInfoByGUID(guid)
+        return publicString(class)
+    end
 end
 
 local function characterGUID()
@@ -324,6 +333,15 @@ local function finiteNumber(value, fallback)
     return fallback
 end
 
+local updatedChatColors = {}
+local function chatColor(chatType)
+    if not chatType then return end
+    -- ChatTypeInfo starts with white placeholders until Blizzard loads chat settings.
+    return updatedChatColors[chatType]
+        or (C_ChatInfo.GetColorForChatType and C_ChatInfo.GetColorForChatType(chatType))
+        or ChatTypeInfo[chatType]
+end
+
 local function newSessionID()
     local alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
     local letters = {}
@@ -435,10 +453,15 @@ local function createScrollback(saved)
             end
             -- Don't persist session-specific line IDs, player GUIDs or Battle.net account IDs.
             local copy = { text = entry.text, sender = publicString(entry.sender), chatType = entry.chatType,
-                colorType = entry.colorType, session = entry.session, date = entry.date }
+                senderClass = entry.senderClass, colorType = entry.colorType, session = entry.session, date = entry.date }
             pending[#pending + 1] = copy
             schedule()
             return copy
+        end,
+        remove = function(scope, key)
+            local bucket, pending = saved[scope], batches[scope]
+            if bucket then bucket.chats[key] = nil end
+            if pending then pending[key] = nil end
         end,
         read = function(scope, key)
             local options, bucket = policies[scope], saved[scope]
@@ -452,7 +475,7 @@ end
 
 local function createChatWindow(channel, layout, options, global, stack, shared, scrollback)
     local stackRow = { key = channel.key, minHeight = MIN_HEIGHT, whisperLayout = channel.transient and layout }
-    local stopEffects, setChatState, renderToast, grip, messages, resetIdleTimer
+    local stopEffects, setChatState, renderToast, grip, messages, updateIdleTimer
     local state = layout.state
     if not CHAT_STATES[state] then
         local minimized = layout.minimized
@@ -494,7 +517,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
     titleHandle:SetSize(title:GetStringWidth(), title:GetStringHeight() + 4)
     local titleGap = 5
 
-    local chatInput, updateInput, destination = addon.CreateChatInput(chatHost, channel, shared,
+    local chatInput, updateInput, destination, unregisterInput = addon.CreateChatInput(chatHost, channel, shared,
         function() return state == "minimized" end, function() return available end)
     local buttonBelow
     local function updateTitleVisibility()
@@ -791,19 +814,20 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
     applyFontSize()
 
     local history, previousEntry = {}, nil
+    local function hasPlayerSender(chatType, sender)
+        return channel.sendType and publicString(sender) and chatType ~= "GUILD_DISCORD" and not chatType:match("^MONSTER_")
+    end
+    local function isBattleNetWhisper(chatType)
+        return chatType == "BN_WHISPER" or chatType == "BN_WHISPER_INFORM"
+    end
     local function formatSender(entry, label)
         local sender, chatType = entry.sender, entry.chatType
-        if not channel.sendType or (issecretvalue and issecretvalue(sender))
-            or chatType == "GUILD_DISCORD" or chatType:match("^MONSTER_") then return label, false end
+        if not hasPlayerSender(chatType, sender) then return label, false end
 
-        local battleNet = chatType == "BN_WHISPER" or chatType == "BN_WHISPER_INFORM"
-        local guid = entry.guid
-        if not battleNet and GetPlayerInfoByGUID and RAID_CLASS_COLORS
-            and not (issecretvalue and issecretvalue(guid)) and type(guid) == "string" and guid:match("^Player%-") then
-            local _, class = GetPlayerInfoByGUID(guid)
-            local color = class and RAID_CLASS_COLORS[class]
-            if color then label = color:WrapTextInColorCode(label) end
-        end
+        local battleNet = isBattleNetWhisper(chatType)
+        local class = not battleNet and publicString(entry.senderClass)
+        local color = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
+        if color then label = color:WrapTextInColorCode(label) end
         label = "[" .. label .. "]"
         if sender:find("[:|]") then return label, true end
 
@@ -878,7 +902,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
             local prefix = MESSAGE_PREFIXES[chatType]
             if prefix then text = prefix .. text end
         end
-        local color = entry.colorType and ChatTypeInfo[entry.colorType] or ChatTypeInfo[chatType] or ChatTypeInfo.SYSTEM
+        local color = chatColor(entry.colorType) or chatColor(chatType) or chatColor("SYSTEM")
         if color then return text, color.r, color.g, color.b end
         return text, 1, 1, 1
     end
@@ -1005,6 +1029,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
         clearToastRows(1)
         window:SetAlpha(1)
         window:SetShown(defaultWindowShown())
+        if updateIdleTimer then updateIdleTimer() end
         updateBackground()
     end
 
@@ -1038,7 +1063,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
         if mode == "none" then shared.remove(stackRow) end
     end
 
-    setChatState = function(value)
+    setChatState = function(value, keepHidden)
         if not available or state == value then return end
         stopEffects()
         local previous = state
@@ -1049,12 +1074,12 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
             if updateInput then updateInput() end
         elseif previous == "minimized" then
             shared.remove(stackRow)
-            manuallyOpen, layout.shown = true, true
+            manuallyOpen, layout.shown = not keepHidden, not keepHidden
         end
         placeChat()
         if value ~= "minimized" and updateInput then updateInput() end
         window:SetShown(defaultWindowShown())
-        if value == "minimized" and resetIdleTimer then resetIdleTimer() end
+        if updateIdleTimer then updateIdleTimer() end
         if window:IsShown() then
             if unread or previous == "minimized" then messages:ScrollToBottom() end
             unread = false
@@ -1065,6 +1090,10 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
 
     stackRow.title = channel.title
     stackRow.isMinimized = function() return available and state == "minimized" end
+    if channel.transient then
+        stackRow.isWhisperHidden = function() return state == "minimized" or not manuallyOpen end
+        stackRow.deleteWhisper = channel.deleteWhisper
+    end
     stackRow.getHiddenMessageMode = function() return options.hiddenMessageMode end
     stackRow.toggleNotification = function()
         if not stackRow.isMinimized() then return end
@@ -1080,6 +1109,21 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
         end
     end
 
+    local function setHistoryOpen(open)
+        manuallyOpen, layout.shown = open, open
+        if open then
+            if unread then messages:ScrollToBottom() end
+            unread = false
+        end
+        stopEffects()
+        if channel.transient then shared.updateHeader(true) end
+    end
+    if channel.transient then
+        stackRow.openWhisper = function()
+            if state == "minimized" then stackRow.restore() else setHistoryOpen(true) end
+        end
+    end
+
     attachedButton:SetScript("OnClick", function(self, button)
         if button == "RightButton" then
             openMenu(self)
@@ -1092,13 +1136,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
             setChatState("minimized")
             return
         end
-        manuallyOpen = not window:IsShown()
-        layout.shown = manuallyOpen
-        if manuallyOpen then
-            if unread then messages:ScrollToBottom() end
-            unread = false
-        end
-        stopEffects()
+        setHistoryOpen(not window:IsShown())
     end)
     window:Hide()
     local historyKey, scrollbackLoaded
@@ -1147,18 +1185,26 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
     window:HookScript("OnShow", loadScrollback)
     if channel.transient then
         local idleTimer
-        resetIdleTimer = function()
-            if idleTimer then idleTimer:Cancel(); idleTimer = nil end
-            if state ~= "minimized" and not window:IsShown() then
-                idleTimer = C_Timer.NewTimer(60 * 60, function()
-                    idleTimer = nil
-                    if not window:IsShown() then setChatState("minimized") end
-                end)
+        local function expireIdleTimer()
+            idleTimer = nil
+            if not available or manuallyOpen or state == "minimized" or window:IsShown() then return end
+            if time() >= layout.idleDeadline then
+                setChatState("minimized")
+            else
+                updateIdleTimer()
             end
         end
-        -- Visibility changes also include temporary Window previews and layout adjustment.
-        window:HookScript("OnShow", resetIdleTimer)
-        window:HookScript("OnHide", resetIdleTimer)
+        updateIdleTimer = function(activity)
+            local idle = available and state ~= "minimized" and not manuallyOpen
+            if idleTimer and (activity or not idle) then idleTimer:Cancel(); idleTimer = nil end
+            if not idle then layout.idleDeadline = nil; return end
+            -- Wall-clock deadline survives reloads. A preview can defer expiry but is not activity.
+            local now = time()
+            layout.idleDeadline = (not activity and finiteNumber(layout.idleDeadline)) or now + WHISPER_IDLE_SECONDS
+            if not idleTimer and not window:IsShown() then
+                idleTimer = C_Timer.NewTimer(math.max(0, layout.idleDeadline - now), expireIdleTimer)
+            end
+        end
     end
     local function contentChanged()
         updateBackground()
@@ -1271,18 +1317,32 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
         if not allows(chatType) or not hasMessageText(text) then return end
         local key = syncScrollbackKey()
         loadScrollback()
-        if resetIdleTimer then resetIdleTimer() end
+        if channel.transient and state == "minimized" then
+            -- New activity restores the stack button, not the chat's open preference.
+            setChatState("docked", true)
+        elseif updateIdleTimer then
+            updateIdleTimer(true)
+        end
         if channel.onMessage then channel.onMessage(event, sender, bnetAccountID) end
         local colorType
         if chatType == "CHANNEL" and finiteNumber(channelIndex) then colorType = "CHANNEL" .. channelIndex end
-        if chatType == "GUILD_ITEM_LOOTED" and publicString(text) and publicString(sender) then
-            local name = formatSender({ chatType = chatType, sender = sender, guid = guid, lineID = lineID }, sender)
-            if text:find("$s", 1, true) then text, sender = text:gsub("%$s", function() return name end), nil end
-        end
         if channel.preformatted and chatType ~= "ACHIEVEMENT" then sender = nil end
-        local entry = { chatType = chatType, text = text, sender = sender, colorType = colorType,
-            lineID = lineID, guid = guid, bnetAccountID = bnetAccountID }
+        local senderClass
+        if hasPlayerSender(chatType, sender) and not isBattleNetWhisper(chatType) then
+            -- Resolve the class while the sender is known; only the class token survives reload.
+            senderClass = playerClass(guid)
+        end
+        local entry = { chatType = chatType, text = text, sender = sender, senderClass = senderClass,
+            colorType = colorType, lineID = lineID, bnetAccountID = bnetAccountID }
+        if chatType == "GUILD_ITEM_LOOTED" and publicString(text) and publicString(sender) and text:find("$s", 1, true) then
+            local name = formatSender(entry, sender)
+            entry.text, entry.sender, entry.senderClass = text:gsub("%$s", function() return name end), nil, nil
+        end
         scrollback.tag(entry)
+        if channel.transient and entry.date ~= layout.lastMessageDate then
+            layout.lastMessageDate = entry.date
+            if stackRow.isWhisperHidden() then shared.refreshWhispers() end
+        end
         if not channel.sessionOnly then entry.persisted = scrollback.record(channel.settingsKey, key, entry) end
         appendHistory(entry)
         local quiet = channel.passive or chatType == "RAID_WARNING" or (chatType == "COMBAT_XP_GAIN" and not options.experiencePreviews)
@@ -1290,10 +1350,17 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
     end
     window:SetScript("OnEvent", function(_, ...) receiveMessage(...) end)
 
-    local function refreshNames()
-        messages:Clear()
-        for _, line in ipairs(history) do renderLine(line) end
+    local function refreshHistory()
+        if #history > 0 then
+            local offset = messages.GetScrollOffset and messages:GetScrollOffset()
+            messages:Clear()
+            for _, line in ipairs(history) do renderLine(line) end
+            if offset and messages.SetScrollOffset then messages:SetScrollOffset(offset) end
+        end
         if #toastEntries > 0 then renderToast() end
+    end
+    local function refreshNames()
+        refreshHistory()
         shared.refresh()
     end
 
@@ -1343,11 +1410,23 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
     placeChat()
     window:SetShown(defaultWindowShown())
     stack:AddRow(stackRow)
-    if resetIdleTimer then resetIdleTimer() end
+    if updateIdleTimer then updateIdleTimer() end
     shared.addChat(stackRow)
 
     return {
         destination = destination,
+        dispose = channel.transient and function()
+            available = false
+            if unregisterInput then unregisterInput() end
+            stopEffects()
+            placeChat()
+            layoutFrame:Hide()
+            history, previousEntry = {}, nil
+            messages:Clear()
+            window:SetScript("OnEvent", nil)
+            shared.removeChat(stackRow)
+            stack:RemoveRow(stackRow)
+        end,
         receiveMessage = receiveMessage,
         addNotice = addNotice,
         setListMembers = function(action) channel.listMembers = action end,
@@ -1365,6 +1444,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
             if #toastEntries > 0 then renderToast() end
         end,
         refreshNames = refreshNames,
+        refreshHistory = refreshHistory,
         placeButton = placeButton,
         setHiddenMessageMode = setHiddenMessageMode,
         refreshScrollback = function()
@@ -1403,7 +1483,35 @@ local function createWhisperRouter(stack, shared, global, category, chatControls
     initializeOptions(defaults, true)
     scrollback.configure("whisperSettings", defaults)
     local conversations, byKey, byAccount = {}, {}, {}
-    local records, lastIncoming, unknown
+    local records, rosterGUID, lastIncoming, unknown
+
+    local function removeValue(list, value)
+        for i, item in ipairs(list) do
+            if item == value then table.remove(list, i); return end
+        end
+    end
+
+    local function deleteConversation(contact)
+        if contact.deleted then return end
+        contact.deleted = true
+        if lastIncoming == contact.controls.destination then lastIncoming = nil end
+        if unknown == contact then unknown = nil end
+        for id, candidate in pairs(byAccount) do if candidate == contact then byAccount[id] = nil end end
+        local key = contact.key
+        if key and byKey[key] == contact then
+            byKey[key] = nil
+            local guid = rosterGUID or characterGUID()
+            if guid then scrollback.remove("whisperSettings", guid .. "/" .. key) end
+            if records then
+                for i = #records, 1, -1 do
+                    if records[i].key == key then table.remove(records, i) end
+                end
+            end
+        end
+        removeValue(conversations, contact)
+        removeValue(chatControls, contact.controls)
+        contact.controls.dispose()
+    end
 
 
     local function createConversation(key, target, battleNet, title, layout)
@@ -1411,6 +1519,7 @@ local function createWhisperRouter(stack, shared, global, category, chatControls
         local channel = {
             transient = true, title = title, settingsKey = "whisperSettings", events = WHISPER_EVENTS,
             getHistoryKey = function() return contact.key end,
+            deleteWhisper = function() deleteConversation(contact) end,
             sendType = (target or key) and "WHISPER",
             sendMessage = function(text)
                 local recipient = contact.target
@@ -1469,20 +1578,33 @@ local function createWhisperRouter(stack, shared, global, category, chatControls
         if type(StackChatDB.whisperWindows) ~= "table" then StackChatDB.whisperWindows = {} end
         local saved = StackChatDB.whisperWindows
         if type(saved[guid]) ~= "table" then saved[guid] = importScrollback(guid) end
-        records = saved[guid]
+        records, rosterGUID = saved[guid], guid
+        local bucket = StackChatDB.scrollback.whisperSettings
+        local histories = bucket and bucket.chats
         for _, record in ipairs(records) do
             local key, title = publicString(record.key), publicString(record.title)
             local player = key and key:match("^player:(.+)$")
             local battleNet = key and key:match("^bn:.+$") ~= nil
-            if title and (player or battleNet) and not byKey[key] then
+            if title and (player or battleNet) then
                 if type(record.layout) ~= "table" then record.layout = { shown = false } end
-                local target = player and (playerKey(title) == key and title or player)
-                local contact = createConversation(key, target, battleNet, title, record.layout)
-                contact.saved = true
-            elseif key and byKey[key] then
                 local contact = byKey[key]
-                contact.saved, record.layout = true, contact.layout
-                contact.controls.refreshScrollback()
+                local layout = contact and contact.layout or record.layout
+                local day = finiteNumber(layout.lastMessageDate) or finiteNumber(record.layout.lastMessageDate)
+                if not day and histories then
+                    -- Backfill old rosters from the last saved message without loading the scrollback.
+                    local entries = histories[guid .. "/" .. key]
+                    local last = entries and entries[#entries]
+                    day = last and finiteNumber(last.date)
+                end
+                layout.lastMessageDate = day
+                if contact then
+                    record.layout = layout
+                    contact.controls.refreshScrollback()
+                else
+                    local target = player and (playerKey(title) == key and title or player)
+                    contact = createConversation(key, target, battleNet, title, layout)
+                end
+                contact.saved = true
             end
         end
         for _, contact in ipairs(conversations) do remember(contact) end
@@ -1617,8 +1739,26 @@ loader:SetScript("OnEvent", function(self, _, loadedAddon)
     if type(StackChatDB.scrollback) ~= "table" then StackChatDB.scrollback = {} end
     local scrollback = createScrollback(StackChatDB.scrollback)
     local stack = addon.CreateChatStack(StackChatDB.stack, MIN_WIDTH)
-    local shared = addon.CreateMinimizedChat(stack, global, CHAT_TOP_PADDING)
+    local shared = addon.CreateMinimizedChat(stack, global, CHAT_TOP_PADDING, longDate)
     local chatControls = {}
+    local colorEvents = CreateFrame("Frame")
+    local repaintQueued
+    colorEvents:RegisterEvent("UPDATE_CHAT_COLOR")
+    colorEvents:SetScript("OnEvent", function(_, _, name, r, g, b)
+        local chatType = publicString(name)
+        if not chatType then return end
+        chatType = chatType:upper()
+        local previous = updatedChatColors[chatType]
+        if previous and previous.r == r and previous.g == g and previous.b == b then return end
+        updatedChatColors[chatType] = { r = r, g = g, b = b }
+        if repaintQueued then return end
+        repaintQueued = true
+        C_Timer.After(0, function()
+            repaintQueued = false
+            for _, controls in ipairs(chatControls) do controls.refreshHistory() end
+            shared.refresh()
+        end)
+    end)
     local category = addon.RegisterGlobalSettings(addonName, global, {
         setStockChatHidden = addon.CreateStockChatVisibility(global.hideStockChat),
         getPin = function() return stack:GetPin() end,

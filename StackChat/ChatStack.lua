@@ -14,7 +14,7 @@ end
 
 function addon.CreateChatStack(saved, minWidth)
     local stack = {}
-    local rows = {}
+    local rows, registrationIndex = {}, 0
     local border = CreateFrame("Frame", nil, UIParent)
     border:SetFrameStrata("LOW")
     border:Hide()
@@ -317,9 +317,20 @@ function addon.CreateChatStack(saved, minWidth)
 
     function stack:AddRow(row)
         rows[#rows + 1] = row
-        row.registrationIndex = #rows
+        registrationIndex = registrationIndex + 1
+        row.registrationIndex = registrationIndex
         if adjusting and row.setAdjusting then row.setAdjusting(true) end
         self:Invalidate()
+    end
+
+    function stack:RemoveRow(row)
+        for i, candidate in ipairs(rows) do
+            if candidate == row then
+                table.remove(rows, i)
+                self:Regroup(true)
+                return
+            end
+        end
     end
 
     local function sortGroups()
