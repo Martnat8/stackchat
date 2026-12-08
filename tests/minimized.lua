@@ -1970,12 +1970,10 @@ do
     local oldUtil = ChatFrameUtil
     ChatFrameUtil = { ChooseBoxForSend = function() return stockInput end }
     local oldCombat, oldAction, oldClear, oldOverride = InCombatLockdown, GetBindingAction, ClearOverrideBindings, SetOverrideBindingClick
-    local overrides, enterBinding, replyBinding = {}, 'OPENCHAT', 'REPLY'
+    local overrides = {}
+    local actions = { ENTER = 'OPENCHAT', ['/'] = 'OPENCHATSLASH', R = 'REPLY' }
     InCombatLockdown = function() return false end
-    GetBindingAction = function(key)
-        if key == 'ENTER' then return enterBinding end
-        if key == 'R' then return replyBinding end
-    end
+    GetBindingAction = function(key) return actions[key] end
     ClearOverrideBindings = function() overrides = {} end
     SetOverrideBindingClick = function(_, _, key, _, button) overrides[key] = button end
     function openChat:GetName() return self.name end
@@ -1992,24 +1990,38 @@ do
     localComposer:Insert('first letters')
     fireBinding('ENTER', false)
     assert(localComposer:HasFocus() and localComposer:GetText() == 'first letters')
+    fireBinding('/', true)
+    fireBinding('/', false)
     localComposer:fire('OnEnterPressed')
-    assert(sent[#sent][1] == 'first letters' and not localComposer:IsShown())
-    assert(overrides.R, 'the stock R binding should open the StackChat reply composer')
-    openChat:fire('OnClick', overrides.R)
+    assert(sent[#sent][1] == 'first letters/' and not localComposer:IsShown(),
+        'the slash shortcut must insert one slash when a chat draft is active')
+    fireBinding('/', true)
+    assert(localComposer:IsVisible() and localComposer:HasFocus() and localComposer:GetText() == '/',
+        'the slash key must focus the input and insert its prefix on press')
+    localComposer:Insert('mockcommand')
+    fireBinding('/', false)
+    localComposer:fire('OnEnterPressed')
+    assert(slash == '/mockcommand' and not localComposer:IsShown(),
+        'the slash key must accept text before release without inserting another slash')
+    fireBinding('R', true)
+    fireBinding('R', false)
     assert(not composer:IsShown(), 'R must not use a stale reply target after a restricted sender')
     emit('CHAT_MSG_BN_WHISPER', 'BN again', 'Real Friend', 42)
-    openChat:fire('OnClick', overrides.R)
+    fireBinding('R', true)
     local bnReply = '/w Real Friend '
     assert(composer:HasFocus() and composer:GetText() == bnReply and composer:GetCursorPosition() == #bnReply,
-        'R must prefill both parts of a Battle.net name')
+        'R must focus the input and prefill both parts of a Battle.net name on press')
+    fireBinding('R', false)
+    assert(composer:GetText() == bnReply, 'releasing the reply key must leave the prefix intact')
     emit('CHAT_MSG_WHISPER', 'a newer incoming message', 'Another-Realm')
-    openChat:fire('OnClick', overrides.R)
+    fireBinding('R', true)
+    fireBinding('R', false)
     assert(composer:GetText() == bnReply .. 'r', 'the reply key should not replace an active draft or swallow typed r')
     composer:Insert('eply'); composer:fire('OnEnterPressed')
     assert(slash == '/w Real Friend reply', 'the full named reply should reach Blizzard unchanged even after a newer whisper')
-    enterBinding, replyBinding = 'TOGGLEWORLDMAP', 'MOVEFORWARD'
+    actions.ENTER, actions['/'], actions.R = 'TOGGLEWORLDMAP', 'JUMP', 'MOVEFORWARD'
     openChat:fire('OnEvent', 'UPDATE_BINDINGS')
-    assert(not overrides.ENTER and not overrides.R, 'custom Enter and R bindings must not be overridden')
+    assert(next(overrides) == nil, 'custom Enter, slash, and R bindings must not be overridden')
     InCombatLockdown, GetBindingAction, ClearOverrideBindings, SetOverrideBindingClick = oldCombat, oldAction, oldClear, oldOverride
     openChat:fire('OnClick', 'RightButton')
     localComposer:SetText('/w '); localComposer:fire('OnTextChanged', true)

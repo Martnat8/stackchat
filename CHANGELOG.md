@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- The chat input box opens when you press Enter. You can type before you release the key.
+- The chat input box opens when you press Enter or `/`. It also opens when you press `R` to reply. You can type before you release the key.
 
 ## [0.1.0b6] - 2026-12-07
 
