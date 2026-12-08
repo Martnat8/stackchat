@@ -342,7 +342,8 @@ function addon.RegisterChatInputBindings(options, whispers)
     wrapLinkInsertion(_G, "ChatEdit_InsertLink")
 
     local binding = CreateFrame("Button", "StackChatOpenChatButton", UIParent)
-    binding:RegisterForClicks("LeftButtonUp", "RightButtonUp", "MiddleButtonUp")
+    -- Focus the input on Enter key-down so it can accept typing before key-up.
+    binding:RegisterForClicks("LeftButtonDown", "RightButtonUp", "MiddleButtonUp")
     binding:SetScript("OnClick", function(_, button)
         if activeInput then
             -- Keep typed text if an override wins over native edit-box input.

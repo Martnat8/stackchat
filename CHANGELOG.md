@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- The chat input box opens when you press Enter. You can type before you release the key.
+
 ## [0.1.0b6] - 2026-12-07
 
 - Add a movable Social button with Blizzard’s original icon and online-friend count while stock chat is hidden.

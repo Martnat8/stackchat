@@ -1970,13 +1970,30 @@ do
     local oldUtil = ChatFrameUtil
     ChatFrameUtil = { ChooseBoxForSend = function() return stockInput end }
     local oldCombat, oldAction, oldClear, oldOverride = InCombatLockdown, GetBindingAction, ClearOverrideBindings, SetOverrideBindingClick
-    local overrides, replyBinding = {}, 'REPLY'
+    local overrides, enterBinding, replyBinding = {}, 'OPENCHAT', 'REPLY'
     InCombatLockdown = function() return false end
-    GetBindingAction = function(key) if key == 'R' then return replyBinding end end
+    GetBindingAction = function(key)
+        if key == 'ENTER' then return enterBinding end
+        if key == 'R' then return replyBinding end
+    end
     ClearOverrideBindings = function() overrides = {} end
     SetOverrideBindingClick = function(_, _, key, _, button) overrides[key] = button end
     function openChat:GetName() return self.name end
     openChat:fire('OnEvent', 'PLAYER_LOGIN')
+    local function fireBinding(key, down)
+        local button = assert(overrides[key])
+        if openChat.clickButtons[button .. (down and 'Down' or 'Up')] then
+            openChat:fire('OnClick', button, down)
+        end
+    end
+    fireBinding('ENTER', true)
+    assert(localComposer:IsVisible() and localComposer:HasFocus(),
+        'Enter must focus the chat input before key release or the next layout update')
+    localComposer:Insert('first letters')
+    fireBinding('ENTER', false)
+    assert(localComposer:HasFocus() and localComposer:GetText() == 'first letters')
+    localComposer:fire('OnEnterPressed')
+    assert(sent[#sent][1] == 'first letters' and not localComposer:IsShown())
     assert(overrides.R, 'the stock R binding should open the StackChat reply composer')
     openChat:fire('OnClick', overrides.R)
     assert(not composer:IsShown(), 'R must not use a stale reply target after a restricted sender')
@@ -1990,9 +2007,9 @@ do
     assert(composer:GetText() == bnReply .. 'r', 'the reply key should not replace an active draft or swallow typed r')
     composer:Insert('eply'); composer:fire('OnEnterPressed')
     assert(slash == '/w Real Friend reply', 'the full named reply should reach Blizzard unchanged even after a newer whisper')
-    replyBinding = 'MOVEFORWARD'
+    enterBinding, replyBinding = 'TOGGLEWORLDMAP', 'MOVEFORWARD'
     openChat:fire('OnEvent', 'UPDATE_BINDINGS')
-    assert(not overrides.R, 'a custom R binding must not be overridden')
+    assert(not overrides.ENTER and not overrides.R, 'custom Enter and R bindings must not be overridden')
     InCombatLockdown, GetBindingAction, ClearOverrideBindings, SetOverrideBindingClick = oldCombat, oldAction, oldClear, oldOverride
     openChat:fire('OnClick', 'RightButton')
     localComposer:SetText('/w '); localComposer:fire('OnTextChanged', true)
