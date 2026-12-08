@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Start with chat histories collapsed on login and UI reload, keeping chat buttons and saved placements.
+
 ## [0.1.0b6] - 2026-12-07
 
 - Add a movable Social button with Blizzard’s original icon and online-friend count while stock chat is hidden.
