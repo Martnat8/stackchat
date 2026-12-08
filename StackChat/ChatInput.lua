@@ -2,7 +2,7 @@ local _, addon = ...
 
 local MAX_VISIBLE_INPUT_BYTES, MAX_INPUT_BYTES = 255, 1280
 local destinations, commandRoutes, targets = {}, {}, {}
-local activeInput, lastDestination
+local activeInput, lastDestination, pendingShortcutEcho
 
 local function wrapLinkInsertion(owner, key)
     local insertLink = owner[key]
@@ -131,6 +131,7 @@ end
 local function openInput(destination, text, cursor)
     local input = destination.getInput()
     if activeInput and activeInput ~= input then closeInput(activeInput) end
+    pendingShortcutEcho = nil
     targets[input] = destination
     if input == destination.sharedInput then destination.selectShared(destination.channel) end
     if text ~= nil then input:SetText(text) end
@@ -209,13 +210,20 @@ local function createInput(layoutFrame)
         activeInput, lastDestination = self, targets[self]
     end)
     input:SetScript("OnEditFocusLost", function(self)
-        if activeInput == self then activeInput = nil end
+        if activeInput == self then activeInput, pendingShortcutEcho = nil, nil end
         self:Hide()
     end)
     input:SetScript("OnTextChanged", function(self, userInput)
         if not userInput then return end
-        -- Route after the space is inserted, so it cannot land in the destination box.
         local text = self:GetText()
+        local echo = pendingShortcutEcho
+        pendingShortcutEcho = nil
+        if echo and echo.input == self and echo.frameTime == GetTime() and text == echo.duplicatedText then
+            self:SetText(echo.text)
+            self:SetCursorPosition(echo.cursor)
+            return
+        end
+        -- Route after the space is inserted, so it cannot land in the destination box.
         if text:find("^/%S+ $") then routeCommand(self, text) end
     end)
     input:SetScript("OnTabPressed", function(self)
@@ -345,19 +353,26 @@ function addon.RegisterChatInputBindings(options, whispers)
     -- Focus the input on key-down so it can accept typing before key-up.
     binding:RegisterForClicks("LeftButtonDown", "RightButtonDown", "MiddleButtonDown")
     binding:SetScript("OnClick", function(_, button)
+        pendingShortcutEcho = nil
+        local character = button == "RightButton" and "/" or button == "MiddleButton" and "r"
         if activeInput then
             -- Keep typed text if an override wins over native edit-box input.
-            if button == "RightButton" then activeInput:Insert("/") end
-            if button == "MiddleButton" then activeInput:Insert("r") end
-            return
-        end
-        if button == "RightButton" then
-            openInput(defaultDestination, "/", 1)
+            if character then activeInput:Insert(character) end
+        elseif button == "RightButton" then
+            openInput(defaultDestination, character, 1)
         elseif button == "MiddleButton" then
             routeCommand(nil, "/r")
         else
             local destination = lastDestination and lastDestination.isAvailable() and lastDestination or defaultDestination
             openInput(destination)
+        end
+        -- WoW can also deliver the binding's character as text input in the same frame.
+        if character and activeInput then
+            local text, cursor = activeInput:GetText(), activeInput:GetCursorPosition()
+            pendingShortcutEcho = {
+                input = activeInput, frameTime = GetTime(), text = text, cursor = cursor,
+                duplicatedText = text:sub(1, cursor) .. character .. text:sub(cursor + 1),
+            }
         end
     end)
 

@@ -1984,25 +1984,40 @@ do
             openChat:fire('OnClick', button, down)
         end
     end
+    local function typeText(input, text)
+        assert(input:HasFocus())
+        input:Insert(text)
+        input:fire('OnTextChanged', true)
+    end
     fireBinding('ENTER', true)
     assert(localComposer:IsVisible() and localComposer:HasFocus(),
         'Enter must focus the chat input before key release or the next layout update')
     localComposer:Insert('first letters')
     fireBinding('ENTER', false)
     assert(localComposer:HasFocus() and localComposer:GetText() == 'first letters')
+    localComposer:SetCursorPosition(5)
     fireBinding('/', true)
+    typeText(localComposer, '/')
     fireBinding('/', false)
+    assert(localComposer:GetCursorPosition() == 6, 'the duplicate slash must not move the cursor')
     localComposer:fire('OnEnterPressed')
-    assert(sent[#sent][1] == 'first letters/' and not localComposer:IsShown(),
+    assert(sent[#sent][1] == 'first/ letters' and not localComposer:IsShown(),
         'the slash shortcut must insert one slash when a chat draft is active')
     fireBinding('/', true)
     assert(localComposer:IsVisible() and localComposer:HasFocus() and localComposer:GetText() == '/',
         'the slash key must focus the input and insert its prefix on press')
-    localComposer:Insert('mockcommand')
+    typeText(localComposer, '/')
+    typeText(localComposer, 'mockcommand')
     fireBinding('/', false)
     localComposer:fire('OnEnterPressed')
     assert(slash == '/mockcommand' and not localComposer:IsShown(),
-        'the slash key must accept text before release without inserting another slash')
+        'the native slash echo must not add a second slash or delay typing')
+    fireBinding('/', true)
+    fireBinding('/', false)
+    now = now + .01
+    typeText(localComposer, '/')
+    assert(localComposer:GetText() == '//', 'a slash typed on a later frame is intentional')
+    localComposer:fire('OnEscapePressed')
     fireBinding('R', true)
     fireBinding('R', false)
     assert(not composer:IsShown(), 'R must not use a stale reply target after a restricted sender')
@@ -2011,13 +2026,14 @@ do
     local bnReply = '/w Real Friend '
     assert(composer:HasFocus() and composer:GetText() == bnReply and composer:GetCursorPosition() == #bnReply,
         'R must focus the input and prefill both parts of a Battle.net name on press')
+    typeText(composer, 'r')
     fireBinding('R', false)
-    assert(composer:GetText() == bnReply, 'releasing the reply key must leave the prefix intact')
+    assert(composer:GetText() == bnReply, 'the native reply key echo must not add a letter to the prefix')
     emit('CHAT_MSG_WHISPER', 'a newer incoming message', 'Another-Realm')
     fireBinding('R', true)
     fireBinding('R', false)
     assert(composer:GetText() == bnReply .. 'r', 'the reply key should not replace an active draft or swallow typed r')
-    composer:Insert('eply'); composer:fire('OnEnterPressed')
+    typeText(composer, 'eply'); composer:fire('OnEnterPressed')
     assert(slash == '/w Real Friend reply', 'the full named reply should reach Blizzard unchanged even after a newer whisper')
     actions.ENTER, actions['/'], actions.R = 'TOGGLEWORLDMAP', 'JUMP', 'MOVEFORWARD'
     openChat:fire('OnEvent', 'UPDATE_BINDINGS')
