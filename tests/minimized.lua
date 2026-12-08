@@ -239,7 +239,7 @@ local function initialize(db)
     frames[1]:fire('OnEvent', 'ADDON_LOADED', 'StackChat')
 end
 local db = { generalChat = { shown = true }, tradeChat = { shown = true, minimized = true },
-    systemChat = { shown = true }, localChat = { minimized = false },
+    systemChat = { shown = true }, localChat = { minimized = false, shown = true },
     guildSettings = { hiddenMessageMode = 'glow' }, tradeSettings = { previousNonNotificationMode = 'glow' } }
 initialize(db)
 assert(db.generalChat.state == 'minimized' and db.tradeChat.state == 'minimized' and db.systemChat.state == 'minimized')
@@ -363,6 +363,10 @@ local function whisperRow(picker, title)
     for _, row in ipairs(visibleWhisperRows(picker)) do if row.parts[1]:GetText() == title then return row end end
 end
 assert(dropdown:IsVisible() and sharedTitle:IsVisible() and headerOffset() > offset(localChat))
+for _, chat in ipairs({localChat, guild}) do
+    assert(not chat:IsVisible() and chatButton(chat):IsVisible() and placementOf(chat).h == 1,
+        'docked history starts collapsed with its button visible for new and existing layouts')
+end
 assert(not general.shown and not trade.shown and not system.shown)
 for _, chat in ipairs({system, general, trade}) do
     assert(not chatButton(chat):IsVisible() and not child(chatButton(chat), 'Frame'):IsVisible() and placementOf(chat).h == 0)
@@ -657,13 +661,12 @@ floating = placementOf(general)
 assert(floating:GetWidth() == 260 and floating:GetHeight() == 180)
 assert(floating:GetLeft() == 590 and floating:GetTop() == 814)
 assert(not floating.movable and not floating.resizable and not child(general, 'Button'):IsVisible())
-gb = chatButton(general)
-click(gb)
 initialize(db)
 for _, f in ipairs(frames) do
     if f.events.CHAT_MSG_CHANNEL then general = f; break end
 end
-assert(db.generalChat.state == 'floating' and not general:IsVisible() and chatButton(general):IsVisible())
+assert(db.generalChat.state == 'floating' and not general:IsVisible() and chatButton(general):IsVisible(),
+    'reload collapses an open floating history and keeps its button')
 floating = placementOf(general)
 assert(floating:GetWidth() == 260 and floating:GetLeft() == 590)
 -- Previously saved bounds with no lock preference start locked; an explicit unlock persists too.
@@ -758,7 +761,9 @@ do
     sharedComposer:fire('OnEscapePressed')
 
     inParty = true; emit('GROUP_ROSTER_UPDATE')
-    assert(party:IsVisible() and partyButton:IsVisible() and placementOf(party).h > 0)
+    tick()
+    assert(not party:IsVisible() and partyButton:IsVisible() and placementOf(party).h == 1)
+    click(partyButton)
     assert(not guildButton:IsVisible())
     composerBinding:fire('OnClick', 'RightButton')
     localComposer:SetText('/p'); localComposer:fire('OnTabPressed')
@@ -777,11 +782,13 @@ do
     inParty = false; emit('GROUP_LEFT')
     assert(not partyButton:IsVisible() and placementOf(party).h == 0)
     inParty = true; emit('GROUP_JOINED')
-    assert(partyButton:IsVisible() and not party:IsVisible() and membershipDB.partyChat.shown == false)
+    assert(partyButton:IsVisible() and not party:IsVisible())
     inParty = false; emit('GROUP_LEFT')
 
     inGuild = true; emit('PLAYER_GUILD_UPDATE', 'player')
-    assert(guildChat:IsVisible() and guildButton:IsVisible() and placementOf(guildChat).h > 0)
+    tick()
+    assert(not guildChat:IsVisible() and guildButton:IsVisible() and placementOf(guildChat).h == 1)
+    click(guildButton)
     assert(not partyButton:IsVisible())
     contextAction(guildButton, 'Undock'); contextAction(guildButton, 'Lock'); tick()
     local guildFloat = placementOf(guildChat)
@@ -910,7 +917,6 @@ do
         if f.scripts.OnUpdate and f.parent ~= UIParent then sharedToast = f end
     end
     local button = chatButton(localWindow)
-    click(button)
     localWindow:fire('OnEvent', 'CHAT_MSG_SAY', 'Testing a chat override', 'Sender')
     button:fire('OnUpdate', 4.75); assert(localWindow:IsVisible() and localWindow:GetAlpha() == 1)
     button:fire('OnUpdate', 1.25); assert(localWindow:GetAlpha() == .5)
@@ -954,6 +960,7 @@ do
         if f.kind == 'EditBox' and not sharedComposer then sharedComposer = f end
         if f.name == 'StackChatOpenChatButton' then openChat = f end
         if f.scripts.OnUpdate and f.hyperlinks == true then sharedToast = f end
+        if f.scripts.OnUpdate and f.parent == UIParent then driver = f end
     end
     local composer = child(localWindow.parent, 'EditBox')
     local history = child(localWindow, 'ScrollingMessageFrame')
@@ -986,6 +993,7 @@ do
     composer:fire('OnEnterPressed')
     assert(sent[#sent][1] == draft and sent[#sent][2] == 'SAY' and not composer:HasFocus())
 
+    click(chatButton(localWindow))
     incoming()
     assert(history.messages[1] == '[Other Player] says: Selling ' .. itemLink)
     assert(history.mouseWheel == true and history.propagatesClicks == true)
@@ -1002,7 +1010,7 @@ do
     clickLink(history); assert(composer:GetText() == itemLink and tooltip[4] == history and stockCalls == 3)
     composer:fire('OnEscapePressed')
     shift = false
-    click(chatButton(localWindow)); incoming()
+    click(chatButton(localWindow)); incoming(); tick()
     assert(not history:IsVisible() and toast.parts[1]:GetText():find(itemLink, 1, true))
     clickLink(toast); assert(tooltip[4] == toast)
 
@@ -1049,6 +1057,7 @@ do
         if f.events.CHAT_MSG_SAY then localWindow = f end
         if f.events.CHAT_MSG_WHISPER then whispers = f end
         if f.scripts.OnUpdate and f.hyperlinks then sharedToast = f end
+        if f.scripts.OnUpdate and f.parent == UIParent then driver = f end
     end
     local history = child(localWindow, 'ScrollingMessageFrame')
     local payload = 'player:Other Player-Realm:17:SAY:'
@@ -1057,6 +1066,7 @@ do
         localWindow:fire('OnEvent', 'CHAT_MSG_SAY', 'hello', 'Other Player-Realm', nil, nil, nil, nil,
             nil, nil, nil, nil, 17, 'Player-1-ABCD')
     end
+    click(chatButton(localWindow))
     incoming()
     assert(history.messages[1] == playerLink .. ' says: hello', 'class color and shortening must only affect the link label')
     history:fire('OnHyperlinkEnter', payload, playerLink)
@@ -1102,7 +1112,7 @@ do
     whispers:fire('OnEvent', 'CHAT_MSG_BN_WHISPER', 'hi', 'No Account')
     assert(bnHistory.messages[2] == '[No Account] hi', 'never treat an unresolved Battle.net sender as a character')
 
-    click(chatButton(localWindow)); incoming()
+    click(chatButton(localWindow)); incoming(); tick()
     local toast
     for _, f in ipairs(frames) do
         if f.parent == localWindow.parent and f.hyperlinks then toast = f end
@@ -1194,6 +1204,7 @@ do
             if f.parent == chat.parent and f ~= chat and f.hyperlinks == true then preview = f end
         end
         local row, button = placementOf(chat), child(chat.parent, 'Button')
+        click(button); tick()
         local expandedHeight = row:GetHeight()
         click(button); tick()
         for i = 1, 40 do
@@ -1326,8 +1337,7 @@ do
         assert(#frame.messages == #expected, table.concat(frame.messages, ' | '))
         for i, text in ipairs(expected) do assert(frame.messages[i]:find(text, 1, true), frame.messages[i]) end
     end
-    local db = { guildSettings = { hiddenMessageMode = 'none', showLastNames = false },
-        guildChat = { shown = false }, partyChat = { shown = false }, localChat = { shown = false } }
+    local db = { guildSettings = { hiddenMessageMode = 'none', showLastNames = false } }
     initialize(db)
     local saved = db.scrollback
     assert(next(saved) == nil and not conversation('John'))
@@ -1429,13 +1439,14 @@ do
     assert(saved.lootSettings.chats['Player-B/lootChat'][1].text == 'B-loot')
     saved.guildSettings.chats['guild-one'][1] = watched
 
-    -- Reload the first character into an already-open guild chat, with club identity not yet available.
+    -- Reload the first character and open Guild before the club identity is available.
     db.guildSettings.showLastNames = true
     nativeGuildColor = nil -- Simulate a reload where neither colour source is ready yet.
     character, today, guildID = 'Player-A', '261208', nil
     initialize(db)
     guildHistory, guildWindow = historyFor('CHAT_MSG_GUILD')
-    assert(guildWindow:IsVisible())
+    assert(not guildWindow:IsVisible())
+    click(chatButton(guildWindow))
     contains(guildHistory)
     guildID = 'guild-one'
     emit('INITIAL_CLUBS_LOADED')
@@ -1461,7 +1472,7 @@ do
     emit('CHAT_MSG_PARTY', 'A-party-new', 'Sender')
     assert(partyHistory.messages[1]:find('A-party', 1, true) and partyHistory.messages[2] == '--- 8 décembre 2026')
     lootHistory, lootWindow = historyFor('CHAT_MSG_LOOT')
-    showFromShared(lootWindow, 'Loot')
+    click(chatButton(lootWindow))
     contains(lootHistory, 'A-loot')
     emit('CHAT_MSG_WHISPER', 'A-John-new', 'John')
     johnHistory, _, johnButton = conversation('John')
@@ -1553,12 +1564,16 @@ do
 
     initialize(layouts)
     legacyHistory, legacyWindow, legacyButton = conversation('Legacy Contact')
-    assert(legacyWindow:IsVisible(), 'restore the open docked conversation')
+    assert(legacyButton:IsVisible() and not legacyWindow:IsVisible() and #legacyHistory.messages == 0,
+        'restore the docked conversation collapsed and defer loading its history')
+    click(legacyButton)
     contains(legacyHistory, 'old history')
     _, localRow = historyFor('CHAT_MSG_SAY')
     assert(offset(legacyWindow) > offset(localRow), 'restore the dragged whisper order')
-    local floatHistory, restoredFloat = conversation('Floating Contact')
-    assert(restoredFloat:IsVisible() and placementOf(restoredFloat).points.TOPLEFT[3] == 525)
+    local floatHistory, restoredFloat, restoredFloatButton = conversation('Floating Contact')
+    assert(restoredFloatButton:IsVisible() and not restoredFloat:IsVisible()
+        and placementOf(restoredFloat).points.TOPLEFT[3] == 525)
+    click(restoredFloatButton)
     contains(floatHistory, 'floated history')
     local minHistory, restoredMin, restoredMinButton = conversation('Shared Contact')
     assert(not restoredMinButton:IsVisible() and #minHistory.messages == 0)
@@ -1849,8 +1864,9 @@ do
     toggle:SetChecked(false); toggle:fire('OnClick')
     assert(db.global.separateWhispers == false)
     initialize(db)
-    local collective = findConversation('Whispers')
-    assert(collective:IsVisible() and not findConversation('John Tauren') and not findConversation('Jane Moonglade-Realm'))
+    local collective, collectiveButton = findConversation('Whispers')
+    assert(not collective:IsVisible() and collectiveButton:IsVisible())
+    assert(not findConversation('John Tauren') and not findConversation('Jane Moonglade-Realm'))
     UnitGUID, C_BattleNet = oldGUID, oldBattleNet
     C_Timer, ChatFrameUtil, GetNormalizedRealmName, time, date = oldTimer, oldUtil, oldRealm, oldTime, oldDate
 end
@@ -1873,7 +1889,7 @@ do
         if f.scripts.OnUpdate and f.parent == UIParent then driver = f end
         if f.scripts.OnUpdate and f.parent ~= UIParent then sharedToast = f end
     end
-    assert(whispers and whispers:IsVisible() and whisperDB.whisperChat.state == 'docked')
+    assert(whispers and not whispers:IsVisible() and chatButton(whispers):IsVisible() and whisperDB.whisperChat.state == 'docked')
     assert(whisperDB.whisperSettings.hiddenMessageMode == 'notification')
     composer = child(whispers.parent, 'EditBox')
     local history, systemHistory = child(whispers, 'ScrollingMessageFrame'), child(systemChat, 'ScrollingMessageFrame')
@@ -1970,29 +1986,74 @@ do
     local oldUtil = ChatFrameUtil
     ChatFrameUtil = { ChooseBoxForSend = function() return stockInput end }
     local oldCombat, oldAction, oldClear, oldOverride = InCombatLockdown, GetBindingAction, ClearOverrideBindings, SetOverrideBindingClick
-    local overrides, replyBinding = {}, 'REPLY'
+    local overrides = {}
+    local actions = { ENTER = 'OPENCHAT', ['/'] = 'OPENCHATSLASH', R = 'REPLY' }
     InCombatLockdown = function() return false end
-    GetBindingAction = function(key) if key == 'R' then return replyBinding end end
+    GetBindingAction = function(key) return actions[key] end
     ClearOverrideBindings = function() overrides = {} end
     SetOverrideBindingClick = function(_, _, key, _, button) overrides[key] = button end
     function openChat:GetName() return self.name end
     openChat:fire('OnEvent', 'PLAYER_LOGIN')
-    assert(overrides.R, 'the stock R binding should open the StackChat reply composer')
-    openChat:fire('OnClick', overrides.R)
+    local function fireBinding(key, down)
+        local button = assert(overrides[key])
+        if openChat.clickButtons[button .. (down and 'Down' or 'Up')] then
+            openChat:fire('OnClick', button, down)
+        end
+    end
+    local function typeText(input, text)
+        assert(input:HasFocus())
+        input:Insert(text)
+        input:fire('OnTextChanged', true)
+    end
+    fireBinding('ENTER', true)
+    assert(localComposer:IsVisible() and localComposer:HasFocus(),
+        'Enter must focus the chat input before key release or the next layout update')
+    localComposer:Insert('first letters')
+    fireBinding('ENTER', false)
+    assert(localComposer:HasFocus() and localComposer:GetText() == 'first letters')
+    localComposer:SetCursorPosition(5)
+    fireBinding('/', true)
+    typeText(localComposer, '/')
+    fireBinding('/', false)
+    assert(localComposer:GetCursorPosition() == 6, 'the duplicate slash must not move the cursor')
+    localComposer:fire('OnEnterPressed')
+    assert(sent[#sent][1] == 'first/ letters' and not localComposer:IsShown(),
+        'the slash shortcut must insert one slash when a chat draft is active')
+    fireBinding('/', true)
+    assert(localComposer:IsVisible() and localComposer:HasFocus() and localComposer:GetText() == '/',
+        'the slash key must focus the input and insert its prefix on press')
+    typeText(localComposer, '/')
+    typeText(localComposer, 'mockcommand')
+    fireBinding('/', false)
+    localComposer:fire('OnEnterPressed')
+    assert(slash == '/mockcommand' and not localComposer:IsShown(),
+        'the native slash echo must not add a second slash or delay typing')
+    fireBinding('/', true)
+    fireBinding('/', false)
+    now = now + .01
+    typeText(localComposer, '/')
+    assert(localComposer:GetText() == '//', 'a slash typed on a later frame is intentional')
+    localComposer:fire('OnEscapePressed')
+    fireBinding('R', true)
+    fireBinding('R', false)
     assert(not composer:IsShown(), 'R must not use a stale reply target after a restricted sender')
     emit('CHAT_MSG_BN_WHISPER', 'BN again', 'Real Friend', 42)
-    openChat:fire('OnClick', overrides.R)
+    fireBinding('R', true)
     local bnReply = '/w Real Friend '
     assert(composer:HasFocus() and composer:GetText() == bnReply and composer:GetCursorPosition() == #bnReply,
-        'R must prefill both parts of a Battle.net name')
+        'R must focus the input and prefill both parts of a Battle.net name on press')
+    typeText(composer, 'r')
+    fireBinding('R', false)
+    assert(composer:GetText() == bnReply, 'the native reply key echo must not add a letter to the prefix')
     emit('CHAT_MSG_WHISPER', 'a newer incoming message', 'Another-Realm')
-    openChat:fire('OnClick', overrides.R)
+    fireBinding('R', true)
+    fireBinding('R', false)
     assert(composer:GetText() == bnReply .. 'r', 'the reply key should not replace an active draft or swallow typed r')
-    composer:Insert('eply'); composer:fire('OnEnterPressed')
+    typeText(composer, 'eply'); composer:fire('OnEnterPressed')
     assert(slash == '/w Real Friend reply', 'the full named reply should reach Blizzard unchanged even after a newer whisper')
-    replyBinding = 'MOVEFORWARD'
+    actions.ENTER, actions['/'], actions.R = 'TOGGLEWORLDMAP', 'JUMP', 'MOVEFORWARD'
     openChat:fire('OnEvent', 'UPDATE_BINDINGS')
-    assert(not overrides.R, 'a custom R binding must not be overridden')
+    assert(next(overrides) == nil, 'custom Enter, slash, and R bindings must not be overridden')
     InCombatLockdown, GetBindingAction, ClearOverrideBindings, SetOverrideBindingClick = oldCombat, oldAction, oldClear, oldOverride
     openChat:fire('OnClick', 'RightButton')
     localComposer:SetText('/w '); localComposer:fire('OnTextChanged', true)
@@ -2238,7 +2299,7 @@ do
 
     local composer, binding
     for _, f in ipairs(frames) do
-        if f.events.CHAT_MSG_SAY then assert(f:IsVisible()); composer = child(f.parent, 'EditBox') end
+        if f.events.CHAT_MSG_SAY then composer = child(f.parent, 'EditBox') end
         if f.name == 'StackChatOpenChatButton' then binding = f end
     end
     local nativeCommand
@@ -2402,7 +2463,10 @@ do
     assert(#officerHistory.messages == 0 and not config.officerSettings.saveScrollback)
     homeRaid, instanceGroup, officerAccess, inBG = true, true, true, true
     emit('GROUP_ROSTER_UPDATE'); emit('GUILD_ROSTER_UPDATE'); emit('ZONE_CHANGED_NEW_AREA')
-    assert(raid:IsVisible() and instance:IsVisible() and officer:IsVisible())
+    for _, window in ipairs({raid, instance, officer}) do
+        assert(not window:IsVisible() and chatButton(window):IsVisible())
+        click(chatButton(window))
+    end
     assert(config.encounterChat.state == 'minimized' and config.battlegroundChat.state == 'minimized'
         and config.progressionChat.state == 'minimized')
     emit('CHAT_MSG_RAID_LEADER', 'move now', 'Lead')
