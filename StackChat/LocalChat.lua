@@ -483,9 +483,10 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
         state = minimized and "minimized" or "docked"
     end
     layout.state, layout.minimized = state, nil
+    layout.shown = nil -- Older versions saved whether the history was open.
     stackRow.group = function() return state == "docked" and 2 or 0 end
     local available = not channel.isAvailable or not not channel.isAvailable()
-    local manuallyOpen = layout.shown == nil or layout.shown == true
+    local manuallyOpen = false
     local unread, adjusting = false, false
     local floating, floatingAdjusting, floatingDragOwner, buttonDragged
     local layoutFrame = CreateFrame("Frame", nil, UIParent)
@@ -1074,7 +1075,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
             if updateInput then updateInput() end
         elseif previous == "minimized" then
             shared.remove(stackRow)
-            manuallyOpen, layout.shown = not keepHidden, not keepHidden
+            manuallyOpen = not keepHidden
         end
         placeChat()
         if value ~= "minimized" and updateInput then updateInput() end
@@ -1110,7 +1111,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
     end
 
     local function setHistoryOpen(open)
-        manuallyOpen, layout.shown = open, open
+        manuallyOpen = open
         if open then
             if unread then messages:ScrollToBottom() end
             unread = false
@@ -1563,7 +1564,7 @@ local function createWhisperRouter(stack, shared, global, category, chatControls
                 local title = last and publicString(last.sender)
                 if player or key:match("^bn:.+$") then
                     if player and (not title or playerKey(title) ~= key) then title = player end
-                    entries[#entries + 1] = { key = key, title = title or "Battle.net Whisper", layout = { shown = false } }
+                    entries[#entries + 1] = { key = key, title = title or "Battle.net Whisper", layout = {} }
                 end
             end
         end
@@ -1586,7 +1587,7 @@ local function createWhisperRouter(stack, shared, global, category, chatControls
             local player = key and key:match("^player:(.+)$")
             local battleNet = key and key:match("^bn:.+$") ~= nil
             if title and (player or battleNet) then
-                if type(record.layout) ~= "table" then record.layout = { shown = false } end
+                if type(record.layout) ~= "table" then record.layout = {} end
                 local contact = byKey[key]
                 local layout = contact and contact.layout or record.layout
                 local day = finiteNumber(layout.lastMessageDate) or finiteNumber(record.layout.lastMessageDate)
@@ -1622,7 +1623,7 @@ local function createWhisperRouter(stack, shared, global, category, chatControls
             or (not target and unknown)
         if not contact then
             local title = target and (name or "Battle.net Whisper") or "Whispers"
-            contact = createConversation(key, target, battleNet, title, { shown = false })
+            contact = createConversation(key, target, battleNet, title, {})
         end
         if target and battleNet then
             byAccount[target] = contact

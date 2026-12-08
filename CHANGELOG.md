@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- At login and after you use `/reload`, StackChat starts with the chat history windows closed. Click a chat button to open its history window.
 - The chat input box opens when you press Enter or `/`. It also opens when you press `R` to reply. You can type before you release the key.
 - The chat input box shows one slash when you press `/` to open it.
 
