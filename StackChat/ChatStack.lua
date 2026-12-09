@@ -31,13 +31,20 @@ function addon.CreateChatStack(saved, minWidth)
     function stack:Invalidate() dirty = true end
     function stack:IsAdjusting() return adjusting end
 
+    local function gapBefore(previous, row)
+        if not previous then return 0 end
+        return row.gapBefore and row.gapBefore(previous) or GAP
+    end
+
     local function limits()
-        local minimum, count = 0, 0
+        local minimum, previous = 0, nil
         for _, row in ipairs(rows) do
             local height = row.minimumHeight()
-            if height > 0 then minimum, count = minimum + height, count + 1 end
+            if height > 0 then
+                minimum = minimum + height + gapBefore(previous, row)
+                previous = row
+            end
         end
-        minimum = minimum + math.max(0, count - 1) * GAP
         return math.max(1, minimum)
     end
 
@@ -66,11 +73,15 @@ function addon.CreateChatStack(saved, minWidth)
     end
 
     local function measure()
-        local fixed, flexible, count = 0, 0, 0
+        local fixed, flexible, previous = 0, 0, nil
         for _, row in ipairs(rows) do
             local top, bottom, minimum, wanted, inactive = row.measure(saved.width)
             row.top, row.bottom, row.minimum, row.wanted, row.inactive = top, bottom, minimum, wanted, inactive
-            if not inactive then count = count + 1 end
+            row.gapAfter = 0
+            if not inactive then
+                if previous then previous.gapAfter = gapBefore(previous, row) end
+                previous = row
+            end
             fixed = fixed + top + bottom + minimum
             flexible = flexible + wanted - minimum
         end
@@ -80,9 +91,9 @@ function addon.CreateChatStack(saved, minWidth)
             row.targetY = y + row.top
             row.targetHeight = row.minimum + (row.wanted - row.minimum) * factor
             row.fromY, row.fromHeight = row.y or row.targetY, row.height or row.targetHeight
-            y = row.targetY + row.targetHeight + row.bottom + (row.inactive and 0 or GAP)
+            y = row.targetY + row.targetHeight + row.bottom + row.gapAfter
         end
-        return math.max(1, y - (count > 0 and GAP or 0))
+        return math.max(1, y)
     end
 
     local function apply(t)

@@ -198,7 +198,11 @@ local function widget(kind, name, parent)
         table.insert(owner.parts, result)
         return result
     end
-    function f:CreateFontString() return part('FontString', self) end
+    function f:CreateFontString(_, _, template)
+        local fontString = part('FontString', self)
+        fontString.fontTemplate = template
+        return fontString
+    end
     function f:CreateTexture() return part('Texture', self) end
     return setmetatable(f, { __index = function() return function() end end })
 end
@@ -395,7 +399,7 @@ for _, f in ipairs(frames) do
     if f.scripts.OnUpdate and f ~= driver then toast = f end
     if f.kind == 'DropdownButton' and f.choices.BELOWLEFT then position = f.choices end
 end
-local toastText = toast.parts[1]
+local toastText, toastTitle = toast.parts[1], toast.parts[2]
 local function channel(chat, text, id) chat:fire('OnEvent', 'CHAT_MSG_CHANNEL', text, 'Sender', nil,nil,nil,nil,id,7) end
 local function containerBackground(host)
     local fill = assert(host.parts[1])
@@ -413,18 +417,27 @@ assert(localBg.alpha == .2 and localBg.points.TOPLEFT[1] == localChat and localB
     and localBg.points.BOTTOMRIGHT[4] == -26, 'open history and its lower title row must share a backdrop')
 channel(general, 'G1', 1); channel(general, 'G2', 1); channel(trade, 'T1', 2); tick()
 local sharedBg = containerBackground(toast.parent)
-assert(header.parent == toast.parent and #toast.parts == 1, 'Shared notifications and header use one backdrop')
+assert(header.parent == toast.parent and #toast.parts == 2, 'Shared notifications and header use one backdrop')
+assert(toastTitle.fontTemplate == child(lb, 'Frame').parts[1].fontTemplate and toastTitle.fontTemplate == 'GameFontNormalSmall')
+local messagePoint = toastText.points.TOPLEFT
+assert(messagePoint[1] == toastTitle and messagePoint[2] == 'BOTTOMLEFT' and messagePoint[3] == 0 and messagePoint[4] == -4,
+    'the title must be directly above the message and left-aligned with it')
 local function highlighted() local _, _, b = sharedTitle:GetTextColor(); return b == .65 end
-assert(toast.shown and toastText.text == '[Sender] G1' and sharedBg.alpha == 0 and highlighted())
-assert(toast.parent.h == 30, 'a short toast should take one line plus padding')
+assert(toast.shown and toastTitle.text == 'General' and toastText.text == '[Sender] G1' and sharedBg.alpha == 0 and highlighted())
+local bottomPoint = toastText.points.BOTTOMRIGHT
+assert(bottomPoint[1] == toast and bottomPoint[2] == 'BOTTOMRIGHT' and bottomPoint[3] == -7 and bottomPoint[4] == 2,
+    'reduce only the padding below the message')
+local shortToastHeight = toastText:GetLineHeight() + toastTitle:GetHeight() - messagePoint[4] + 7 + 2
+assert(toast.parent.h == shortToastHeight, 'a short toast should fit one title line, one message line, and the reduced padding')
 local function toastOffset() return toast.parent.points.TOPLEFT[4] end
 assert(toastOffset() > headerOffset(), 'Below left: toast above Shared')
 for _, corner in ipairs({'ABOVELEFT', 'ABOVERIGHT', 'BELOWRIGHT', 'BELOWLEFT'}) do
     position[corner](corner); tick()
     if corner:sub(1, 5) == 'BELOW' then
-        assert(toastOffset() > headerOffset(), corner)
+        assert(toastOffset() - toast.parent:GetHeight() - headerOffset() == 2, corner .. ': tighten space below the toast')
     else
-        assert(toastOffset() < headerOffset() and toastOffset() > offset(localChat), corner)
+        assert(headerOffset() - header:GetHeight() - toastOffset() == 8 and toastOffset() > offset(localChat),
+            corner .. ': leave the spacing above the toast unchanged')
     end
     local right = corner:sub(-5) == 'RIGHT'
     assert(dropdown.points[right and 'RIGHT' or 'LEFT'][1] == header)
@@ -432,13 +445,13 @@ for _, corner in ipairs({'ABOVELEFT', 'ABOVERIGHT', 'BELOWRIGHT', 'BELOWLEFT'}) 
     local below = corner:sub(1, 5) == 'BELOW'
     assert(sharedBg.points.TOPLEFT[1] == (below and toast.parent or header))
     assert(sharedBg.points.BOTTOMRIGHT[1] == (below and header or toast.parent))
-    assert(toastText.text == '[Sender] G1', 'repositioning must not interrupt the active toast')
+    assert(toastTitle.text == 'General' and toastText.text == '[Sender] G1', 'repositioning must not interrupt the active toast')
 end
-advanceToast(toast, .25); assert(toastText.text == '[Sender] G2' and math.abs(toast.alpha - 5/6) < .00001)
+advanceToast(toast, .25); assert(toastTitle.text == 'General' and toastText.text == '[Sender] G2' and math.abs(toast.alpha - 5/6) < .00001)
 assert(sharedBg.alpha == toast.alpha * .2, 'the header backdrop must fade in alongside the notification')
-advanceToast(toast, .25); assert(toastText.text == '[Sender] T1' and toast.alpha == 1 and sharedBg.alpha == .2 and highlighted())
+advanceToast(toast, .25); assert(toastTitle.text == 'Trade' and toastText.text == '[Sender] T1' and toast.alpha == 1 and sharedBg.alpha == .2 and highlighted())
 advanceToast(toast, 1); assert(toast.alpha == .5 and sharedBg.alpha == .1 and highlighted())
-advanceToast(toast, 1); tick(); assert(not toast.shown and sharedBg.alpha == 0 and not highlighted())
+advanceToast(toast, 1); tick(); assert(not toast.shown and toastTitle.text == '' and sharedBg.alpha == 0 and not highlighted())
 assert(dropdown:IsVisible() and sharedTitle:IsVisible(), 'fade-out must not hide the Shared controls')
 channel(trade, ('word '):rep(20), 2); channel(trade, 'short', 2); tick()
 local wideHeight = toast.parent.h
@@ -449,7 +462,7 @@ db.stack.width = 220; position.BELOWLEFT('BELOWLEFT'); tick()
 assert(toast.parent.h > wideHeight, 'narrower toasts should grow to fit more lines')
 db.stack.width = width; position.BELOWLEFT('BELOWLEFT'); tick()
 assert(toast.parent.h == wideHeight, 'wider toasts should shrink to fit fewer lines')
-advanceToast(toast, 12); tick(); assert(toast.parent.h == 30, 'next short toast should shrink the window')
+advanceToast(toast, 12); tick(); assert(toast.parent.h == shortToastHeight, 'next short toast should shrink the window')
 advanceToast(toast, 12); tick(); assert(not toast.shown)
 
 localInput:Show(); localInput:SetFocus()
@@ -2121,7 +2134,7 @@ do
     contextAction(chatButton(whispers), 'Minimize'); tick()
     emit('CHAT_MSG_WHISPER', 'shared whisper', 'Friend-Realm'); tick()
     assert(whisperDB.whisperChat.state == 'minimized' and sharedToast:IsVisible())
-    assert(sharedToast.parts[1]:GetText() == '[Friend-Realm] shared whisper')
+    assert(sharedToast.parts[1]:GetText() == '[Friend-Realm] shared whisper' and sharedToast.parts[2]:GetText() == 'Whispers')
     openChat:fire('OnClick', 'RightButton')
     partyComposer:SetText('/w'); partyComposer:fire('OnEnterPressed')
     assert(sharedComposer:HasFocus() and sharedComposer:GetText() == '' and not composer:IsVisible(),

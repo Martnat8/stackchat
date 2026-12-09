@@ -2,7 +2,8 @@ local _, addon = ...
 
 local INPUT_GAP, INPUT_LABEL_WIDTH = 6, 96
 local FADE_IN_SECONDS, FADE_OUT_SECONDS = 0.3, 2
-local TITLE_GAP, CHAT_BACKGROUND_ALPHA = 5, 0.20
+local TITLE_GAP, TOAST_TITLE_GAP, TOAST_HEADER_GAP = 5, 4, 2
+local CHAT_BACKGROUND_ALPHA = 0.20
 
 local WHISPER_ROWS, WHISPER_ROW_HEIGHT = 8, 27
 
@@ -121,8 +122,17 @@ function addon.CreateMinimizedChat(stack, global, padding, formatDate)
     background:SetColorTexture(0, 0, 0, 1)
     background:SetAlpha(0)
     local text = toast:CreateFontString(nil, "ARTWORK", "ChatFontNormal")
-    text:SetPoint("TOPLEFT", toast, "TOPLEFT", padding, -padding)
-    text:SetPoint("BOTTOMRIGHT", toast, "BOTTOMRIGHT", -padding, padding)
+    local sourceTitle = toast:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    sourceTitle:SetPoint("TOPLEFT", toast, "TOPLEFT", padding, -padding)
+    sourceTitle:SetPoint("TOPRIGHT", toast, "TOPRIGHT", -padding, -padding)
+    sourceTitle:SetJustifyH("LEFT")
+    sourceTitle:SetWordWrap(false)
+    local titleHeight = math.ceil(sourceTitle:GetLineHeight())
+    sourceTitle:SetHeight(titleHeight)
+    local bottomPadding = math.floor(padding / 3 + 0.5)
+    local toastChrome = titleHeight + TOAST_TITLE_GAP + padding + bottomPadding
+    text:SetPoint("TOPLEFT", sourceTitle, "BOTTOMLEFT", 0, -TOAST_TITLE_GAP)
+    text:SetPoint("BOTTOMRIGHT", toast, "BOTTOMRIGHT", -padding, bottomPadding)
     text:SetJustifyH("LEFT")
     text:SetJustifyV("TOP")
     text:SetNonSpaceWrap(true)
@@ -248,6 +258,7 @@ function addon.CreateMinimizedChat(stack, global, padding, formatDate)
     local function showNext(now)
         local previous = current
         current = queue[first]
+        sourceTitle:SetText(current and current.owner.title or "")
         if not current then
             first, last = 1, 0
             setOpacity(0)
@@ -366,10 +377,11 @@ function addon.CreateMinimizedChat(stack, global, padding, formatDate)
         end
     end)
 
-    local function addSharedRow(key, frame, group, getMinimum, getWanted)
+    local function addSharedRow(key, frame, group, getMinimum, getWanted, gapBefore)
         stack:AddRow({
             key = key,
             group = group,
+            gapBefore = gapBefore,
             measure = function(width)
                 local minimum = getMinimum()
                 local wanted = minimum > 0 and getWanted and getWanted(width, minimum) or minimum
@@ -387,18 +399,20 @@ function addon.CreateMinimizedChat(stack, global, padding, formatDate)
         -- The Shared header is group 0. Match the usual window-to-button order.
         return global.buttonCorner:sub(1, 5) == "BELOW" and -1 or 0.5
     end, function()
-        return current and lineHeight + 2 * padding or 0
+        return current and lineHeight + toastChrome or 0
     end, function(width, minimum)
         metrics:SetWidth(math.max(1, width - 2 * padding))
         local height = metrics:GetStringHeight()
         if issecretvalue and issecretvalue(height) then height = lineHeight * 3 end
-        return math.min(stack:GetMaxHeight(), math.max(minimum, math.ceil(height) + 2 * padding))
+        return math.max(minimum, math.min(stack:GetMaxHeight(), math.ceil(height) + toastChrome))
     end)
     addSharedRow("minimizedInput", inputHost, function() return 1 end, function()
         return shared.input and shared.input:IsShown() and shared.input:GetHeight() + INPUT_GAP + 2 or 0
     end)
     addSharedRow("minimizedHeader", header, function() return 0 end, function()
         return header:IsShown() and math.max(dropdown:GetHeight(), title:GetStringHeight() + 4) or 0
+    end, nil, function(previous)
+        if previous.key == "minimizedTools" then return TOAST_HEADER_GAP end
     end)
     function shared.getHeaderPosition()
         local top = header:GetTop()

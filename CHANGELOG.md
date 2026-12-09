@@ -4,6 +4,7 @@
 
 - Enter, `/`, and Reply skip minimized whispers. When there’s no eligible chat, the shortcuts open Party, Guild, or Local, in that order.
 - Separate whisper chats with no sent or received messages are deleted after three minutes or as soon as you minimize them. Unsent drafts in those chats are discarded.
+- Minimized chat notifications show the source chat title above the message, with less space below the message and before the Shared button when it’s underneath.
 
 ## [0.1.0b7] - 2026-12-08
 
