@@ -5,7 +5,7 @@ local HISTORY_LIMIT = 120
 local DEFAULT_SCROLLBACK_LIMIT = 50
 addon.MAX_SCROLLBACK_LIMIT = 500
 local DEFAULT_WINDOW_SECONDS = 10
-local WHISPER_IDLE_SECONDS = 60 * 60
+local WHISPER_IDLE_SECONDS, EMPTY_WHISPER_SECONDS = 60 * 60, 3 * 60
 local FADE_IN_SECONDS, FADE_OUT_SECONDS = 0.3, 2
 local HIDDEN_MODES = { notification = true, window = true, none = true }
 local CHAT_STATES = { docked = true, floating = true, minimized = true }
@@ -1064,8 +1064,16 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
         if mode == "none" then shared.remove(stackRow) end
     end
 
+    local function isEmptyWhisper()
+        return channel.transient and not layout.hasMessages
+    end
+
     setChatState = function(value, keepHidden)
         if not available or state == value then return end
+        if value == "minimized" and isEmptyWhisper() then
+            channel.deleteWhisper()
+            return
+        end
         stopEffects()
         local previous = state
         state, layout.state = value, value
@@ -1185,25 +1193,39 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
     end
     window:HookScript("OnShow", loadScrollback)
     if channel.transient then
-        local idleTimer
+        local idleTimer, timerDeadline
         local function expireIdleTimer()
-            idleTimer = nil
-            if not available or manuallyOpen or state == "minimized" or window:IsShown() then return end
-            if time() >= layout.idleDeadline then
-                setChatState("minimized")
-            else
+            local deadline = timerDeadline
+            idleTimer, timerDeadline = nil, nil
+            if not available then return end
+            if time() < deadline then
                 updateIdleTimer()
+            elseif isEmptyWhisper() then
+                channel.deleteWhisper()
+            elseif not manuallyOpen and state ~= "minimized" and not window:IsShown() then
+                setChatState("minimized")
             end
         end
         updateIdleTimer = function(activity)
-            local idle = available and state ~= "minimized" and not manuallyOpen
-            if idleTimer and (activity or not idle) then idleTimer:Cancel(); idleTimer = nil end
-            if not idle then layout.idleDeadline = nil; return end
-            -- Wall-clock deadline survives reloads. A preview can defer expiry but is not activity.
-            local now = time()
-            layout.idleDeadline = (not activity and finiteNumber(layout.idleDeadline)) or now + WHISPER_IDLE_SECONDS
-            if not idleTimer and not window:IsShown() then
-                idleTimer = C_Timer.NewTimer(math.max(0, layout.idleDeadline - now), expireIdleTimer)
+            local now, deadline = time(), nil
+            -- Both deadlines survive reloads. Only real conversations pause while open.
+            if available and isEmptyWhisper() then
+                layout.idleDeadline = nil
+                layout.emptyDeadline = finiteNumber(layout.emptyDeadline) or now + EMPTY_WHISPER_SECONDS
+                deadline = state == "minimized" and now or layout.emptyDeadline
+            else
+                layout.emptyDeadline = nil
+                if available and state ~= "minimized" and not manuallyOpen then
+                    layout.idleDeadline = (not activity and finiteNumber(layout.idleDeadline)) or now + WHISPER_IDLE_SECONDS
+                    if not window:IsShown() then deadline = layout.idleDeadline end
+                else
+                    layout.idleDeadline = nil
+                end
+            end
+            if idleTimer and timerDeadline ~= deadline then idleTimer:Cancel(); idleTimer = nil end
+            if deadline and not idleTimer then
+                timerDeadline = deadline
+                idleTimer = C_Timer.NewTimer(math.max(0, deadline - now), expireIdleTimer)
             end
         end
     end
@@ -1316,6 +1338,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
             end
         end
         if not allows(chatType) or not hasMessageText(text) then return end
+        if channel.transient then layout.hasMessages = true end
         local key = syncScrollbackKey()
         loadScrollback()
         if channel.transient and state == "minimized" then
@@ -1452,6 +1475,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
             applyHistoryLimit()
             while #history > historyLines do table.remove(history, 1) end
             loadScrollback()
+            if updateIdleTimer then updateIdleTimer() end
         end,
     }
 end
@@ -1590,14 +1614,16 @@ local function createWhisperRouter(stack, shared, global, category, chatControls
                 if type(record.layout) ~= "table" then record.layout = {} end
                 local contact = byKey[key]
                 local layout = contact and contact.layout or record.layout
+                -- Recognize real conversations from older rosters even before loading their history.
+                local entries = histories and histories[guid .. "/" .. key]
+                local last = entries and entries[#entries]
                 local day = finiteNumber(layout.lastMessageDate) or finiteNumber(record.layout.lastMessageDate)
-                if not day and histories then
-                    -- Backfill old rosters from the last saved message without loading the scrollback.
-                    local entries = histories[guid .. "/" .. key]
-                    local last = entries and entries[#entries]
-                    day = last and finiteNumber(last.date)
-                end
+                    or (last and finiteNumber(last.date))
                 layout.lastMessageDate = day
+                layout.hasMessages = (layout.hasMessages == true or record.layout.hasMessages == true
+                    or day ~= nil or last ~= nil) or nil
+                local deadline, savedDeadline = finiteNumber(layout.emptyDeadline), finiteNumber(record.layout.emptyDeadline)
+                if savedDeadline and (not deadline or savedDeadline < deadline) then layout.emptyDeadline = savedDeadline end
                 if contact then
                     record.layout = layout
                     contact.controls.refreshScrollback()

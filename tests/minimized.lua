@@ -1559,7 +1559,7 @@ do
     titleHandle:fire('OnMouseUp', 'LeftButton')
     advance(1)
     for _, record in ipairs(layouts.whisperWindows[character]) do
-        if record.title == 'Shared Contact' then record.layout.lastMessageDate = nil end -- Older roster schema.
+        if record.title == 'Shared Contact' then record.layout.lastMessageDate, record.layout.hasMessages = nil, nil end
     end
 
     initialize(layouts)
@@ -1845,19 +1845,73 @@ do
     local draftWindow, draftButton = findConversation('No Messages')
     local draftComposer = child(draftWindow.parent, 'EditBox')
     assert(draftComposer:HasFocus())
+    local roster = db.whisperWindows['Player-Idle']
+    local function isRemembered(title)
+        for _, record in ipairs(roster) do if record.title == title then return true end end
+        return false
+    end
+    local draftTimer = timers[#timers]
+    assert(isRemembered('No Messages'))
     contextAction(draftButton, 'Minimize')
-    local sharedDraft
-    for _, f in ipairs(frames) do if f.kind == 'EditBox' and f:HasFocus() then sharedDraft = f; break end end
-    assert(sharedDraft and sharedDraft ~= draftComposer and sharedDraft:GetText() == 'unsent draft')
-    click(child(whisperRow(picker, 'No Messages'), 'Button'))
-    confirmation.callback(); confirmation = nil
+    assert(not findConversation('No Messages') and not isRemembered('No Messages') and not whisperRow(picker, 'No Messages'),
+        'minimizing an empty whisper removes its stack row, saved layout, and Shared entry')
     assert(not draftButton:IsVisible() and not draftComposer:HasFocus() and draftComposer:GetText() == '')
-    assert(not sharedDraft:HasFocus() and sharedDraft:GetText() == '', 'deleting a minimized chat clears its Shared draft')
-    assert(not whisperRow(picker, 'No Messages'), 'a closed chat can be deleted before it ever has a message')
-    local closedContact = findConversation('Contact 9')
+    assert(draftTimer.cancelled and not confirmation, 'automatic deletion cancels the timer without asking for confirmation')
+    for _, f in ipairs(frames) do
+        assert(f.kind ~= 'EditBox' or not f:HasFocus(), 'minimizing an empty whisper must not move its draft to Shared')
+    end
+    local closedContact, closedButton = findConversation('Contact 9')
     click(whisperRow(picker, 'Contact 9'))
     assert(closedContact:IsVisible() and not picker:IsVisible(), 'the picker also opens hidden histories still in the stack')
+    ChatFrameUtil.SendTellWithMessage('Contact 9', 'a draft in an established chat')
+    contextAction(closedButton, 'Minimize')
+    local sharedDraft
+    for _, f in ipairs(frames) do if f.kind == 'EditBox' and f:HasFocus() then sharedDraft = f; break end end
+    assert(sharedDraft and sharedDraft:GetText() == 'a draft in an established chat',
+        'minimizing a whisper with history keeps its draft in Shared')
+    picker = openHiddenWhispers('Contact 9')
+    picker:fire('OnMouseWheel', -1)
+    click(child(whisperRow(picker, 'Contact 9'), 'Button'))
+    confirmation.callback(); confirmation = nil
+    assert(not sharedDraft:HasFocus() and sharedDraft:GetText() == '', 'deleting a minimized chat clears its Shared draft')
 
+    ChatFrameUtil.SendTellWithMessage('Timed Draft', 'still typing')
+    local timedWindow, timedButton = findConversation('Timed Draft')
+    local timedInput = child(timedWindow.parent, 'EditBox')
+    click(timedButton)
+    advance(179)
+    assert(timedWindow:IsVisible() and timedInput:HasFocus() and isRemembered('Timed Draft'))
+    ChatFrameUtil.SendTellWithMessage('Timed Draft', 'another unsent draft')
+    advance(1)
+    assert(not findConversation('Timed Draft') and not isRemembered('Timed Draft')
+        and not timedInput:HasFocus() and timedInput:GetText() == '',
+        'after three minutes delete an empty chat even while open, focused, and recently used')
+    emit('CHAT_MSG_WHISPER', 'first real message', 'Timed Draft')
+    local recreated = findConversation('Timed Draft')
+    assert(recreated and recreated ~= timedWindow and isRemembered('Timed Draft'), 'a new whisper recreates the deleted conversation')
+
+    ChatFrameUtil.SendTellWithMessage('Sent In Time', 'hello')
+    local sentWindow, sentButton = findConversation('Sent In Time')
+    advance(179)
+    child(sentWindow.parent, 'EditBox'):fire('OnEnterPressed')
+    assert(sent[#sent][4] == 'Sent In Time')
+    emit('CHAT_MSG_WHISPER_INFORM', 'hello', 'Sent In Time')
+    advance(1)
+    assert(sentButton:IsVisible() and isRemembered('Sent In Time'), 'a sent message cancels empty-chat expiry even without scrollback')
+    contextAction(sentButton, 'Minimize')
+    assert(findConversation('Sent In Time') and isRemembered('Sent In Time'), 'minimizing a chat with a message must keep it')
+
+    ChatFrameUtil.SendTellWithMessage('Across Reload', '')
+    advance(100)
+    roster[#roster + 1] = { key = 'player:old draft', title = 'Old Draft', layout = { state = 'minimized' } }
+    timers = {}
+    initialize(db)
+    findControls()
+    advance(79)
+    assert(not findConversation('Old Draft') and not isRemembered('Old Draft'), 'clean up previously minimized empty chats on restore')
+    assert(findConversation('Across Reload') and isRemembered('Across Reload'))
+    advance(1)
+    assert(not findConversation('Across Reload') and not isRemembered('Across Reload'), 'reload must not extend the three-minute deadline')
     toggle:SetChecked(false); toggle:fire('OnClick')
     assert(db.global.separateWhispers == false)
     initialize(db)
