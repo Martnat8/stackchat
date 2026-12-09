@@ -4,7 +4,6 @@ local MIN_FONT_SIZE, MAX_FONT_SIZE = 8, 32
 local HISTORY_LIMIT = 120
 local DEFAULT_SCROLLBACK_LIMIT = 50
 addon.MAX_SCROLLBACK_LIMIT = 500
-local DEFAULT_WINDOW_SECONDS = 10
 local WHISPER_IDLE_SECONDS, EMPTY_WHISPER_SECONDS = 60 * 60, 3 * 60
 local FADE_IN_SECONDS, FADE_OUT_SECONDS = 0.3, 2
 local HIDDEN_MODES = { notification = true, window = true, none = true }
@@ -31,19 +30,32 @@ local function generalChannelTarget()
     return C_ChatInfo.GetGeneralChannelLocalID and C_ChatInfo.GetGeneralChannelLocalID()
 end
 
--- The built-in Trade ID is fixed; its numbered slot and name are not.
-local TRADE_CHANNEL_ID = 2
+-- Sending from the Trade window still targets regular Trade, using its current numbered slot.
 local function tradeChannelTarget()
     local shortcut = C_ChatInfo.GetChannelShortcutForChannelID
     if shortcut and GetChannelName then
-        local name = shortcut(TRADE_CHANNEL_ID)
+        local name = shortcut(addon.TRADE_CHANNEL_ID)
         if name and name ~= "" then return GetChannelName(name) end
     end
+end
+
+local function defenseChannelTarget()
+    return addon.GetJoinedChannelSlot(addon.LOCAL_DEFENSE_CHANNEL_ID)
 end
 
 local WHISPER_EVENTS = {
     CHAT_MSG_WHISPER = "WHISPER", CHAT_MSG_WHISPER_INFORM = "WHISPER_INFORM",
     CHAT_MSG_BN_WHISPER = "BN_WHISPER", CHAT_MSG_BN_WHISPER_INFORM = "BN_WHISPER_INFORM",
+}
+local WHISPER_FILTERS = {
+    { "incomingWhispers", "Show incoming character whispers", true, "WHISPER" },
+    { "outgoingWhispers", "Show outgoing character whispers", true, "WHISPER_INFORM" },
+    { "incomingBattleNetWhispers", "Show incoming Battle.net whispers", true, "BN_WHISPER" },
+    { "outgoingBattleNetWhispers", "Show outgoing Battle.net whispers", true, "BN_WHISPER_INFORM" },
+    { "awayReplies", "Show away replies", true, "AFK" },
+    { "busyReplies", "Show do-not-disturb replies", true, "DND" },
+    { "ignoredNotices", "Show ignored-recipient notices", true, "IGNORED" },
+    { "offlineNotices", "Show offline Battle.net recipient notices", true, "BN_WHISPER_PLAYER_OFFLINE" },
 }
 
 local function hasMessageText(text)
@@ -174,6 +186,7 @@ local function createWhisperChannel()
             end,
         },
         events = WHISPER_EVENTS,
+        filters = WHISPER_FILTERS,
         knowsContact = function(key) return key and seen[key] end,
         onMessage = function(event, sender, bnetAccountID)
             local name
@@ -218,9 +231,16 @@ local CHANNELS = {
             CHAT_MSG_MONSTER_EMOTE = "MONSTER_EMOTE", CHAT_MSG_MONSTER_WHISPER = "MONSTER_WHISPER",
             CHAT_MSG_MONSTER_PARTY = "MONSTER_PARTY",
         },
-        filters = { { "builtInEmotes", "Show built-in text emotes", true }, { "npcDialogue", "Show NPC dialogue", true } },
-        eventFilters = { TEXT_EMOTE = "builtInEmotes", MONSTER_SAY = "npcDialogue", MONSTER_YELL = "npcDialogue",
-            MONSTER_EMOTE = "npcDialogue", MONSTER_WHISPER = "npcDialogue", MONSTER_PARTY = "npcDialogue" },
+        filters = {
+            { "say", "Show Say", true, "SAY" }, { "yell", "Show Yell", true, "YELL" },
+            { "customEmotes", "Show custom emotes", true, "EMOTE" },
+            { "builtInEmotes", "Show built-in text emotes", true, "TEXT_EMOTE" },
+            { "npcSay", "Show NPC speech", true, "MONSTER_SAY", "npcDialogue" },
+            { "npcYell", "Show NPC yells", true, "MONSTER_YELL", "npcDialogue" },
+            { "npcEmotes", "Show NPC emotes", true, "MONSTER_EMOTE", "npcDialogue" },
+            { "npcWhispers", "Show NPC whispers", true, "MONSTER_WHISPER", "npcDialogue" },
+            { "npcParty", "Show NPC party dialogue", true, "MONSTER_PARTY", "npcDialogue" },
+        },
         commands = { ["/say"] = "/say ", ["/yell"] = "/yell " },
     },
     {
@@ -230,9 +250,12 @@ local CHANNELS = {
         membershipEvents = { "PLAYER_GUILD_UPDATE", "GUILD_ROSTER_UPDATE", "INITIAL_CLUBS_LOADED", "CLUB_ADDED", "CLUB_REMOVED" },
         events = { CHAT_MSG_GUILD = "GUILD", CHAT_MSG_GUILD_DISCORD = "GUILD_DISCORD", GUILD_MOTD = "GUILD_MOTD",
             CHAT_MSG_GUILD_ACHIEVEMENT = "GUILD_ACHIEVEMENT", CHAT_MSG_GUILD_ITEM_LOOTED = "GUILD_ITEM_LOOTED" },
-        filters = { { "guildDiscord", "Show linked Discord messages" }, { "guildAchievements", "Show guild achievements" },
-            { "guildLoot", "Show guild loot announcements" } },
-        eventFilters = { GUILD_DISCORD = "guildDiscord", GUILD_ACHIEVEMENT = "guildAchievements", GUILD_ITEM_LOOTED = "guildLoot" },
+        filters = {
+            { "guild", "Show guild chat", true, "GUILD" }, { "guildDiscord", "Show linked Discord messages", false, "GUILD_DISCORD" },
+            { "guildMOTD", "Show guild message of the day", true, "GUILD_MOTD" },
+            { "guildAchievements", "Show guild achievements", false, "GUILD_ACHIEVEMENT" },
+            { "guildLoot", "Show guild loot announcements", false, "GUILD_ITEM_LOOTED" },
+        },
         commands = { ["/g"] = "" },
     },
     {
@@ -241,18 +264,23 @@ local CHANNELS = {
         isAvailable = function() return IsInGroup(LE_PARTY_CATEGORY_HOME) end,
         membershipEvents = { "GROUP_ROSTER_UPDATE", "GROUP_JOINED", "GROUP_LEFT" },
         events = { CHAT_MSG_PARTY = "PARTY", CHAT_MSG_PARTY_LEADER = "PARTY_LEADER" },
+        filters = { { "party", "Show party chat", true, "PARTY" }, { "partyLeader", "Show party leader messages", true, "PARTY_LEADER" } },
         commands = { ["/p"] = "", ["/party"] = "" },
     },
     {
         key = "raidChat", settingsKey = "raidSettings", title = "Raid", sendType = "RAID",
         isAvailable = inHomeRaid, membershipEvents = GROUP_EVENTS,
         events = { CHAT_MSG_RAID = "RAID", CHAT_MSG_RAID_LEADER = "RAID_LEADER", CHAT_MSG_RAID_WARNING = "RAID_WARNING" },
+        filters = { { "raid", "Show raid chat", true, "RAID" }, { "raidLeader", "Show raid leader messages", true, "RAID_LEADER" },
+            { "raidWarnings", "Show raid warnings", true, "RAID_WARNING" } },
         commands = { ["/ra"] = "", ["/raid"] = "" },
     },
     {
         key = "instanceChat", settingsKey = "instanceSettings", title = "Instance", sendType = "INSTANCE_CHAT",
         isAvailable = inInstanceGroup, membershipEvents = GROUP_EVENTS,
         events = { CHAT_MSG_INSTANCE_CHAT = "INSTANCE_CHAT", CHAT_MSG_INSTANCE_CHAT_LEADER = "INSTANCE_CHAT_LEADER" },
+        filters = { { "instance", "Show instance chat", true, "INSTANCE_CHAT" },
+            { "instanceLeader", "Show instance leader messages", true, "INSTANCE_CHAT_LEADER" } },
         commands = { ["/i"] = "", ["/instance"] = "" },
     },
     {
@@ -275,15 +303,23 @@ local CHANNELS = {
             CHAT_MSG_BN_INLINE_TOAST_BROADCAST_INFORM = "BN_INLINE_TOAST_BROADCAST_INFORM",
             CHAT_MSG_BN_INLINE_TOAST_CONVERSATION = "BN_INLINE_TOAST_CONVERSATION",
         },
-        filters = { { "battleNetSocial", "Show Battle.net social alerts", true },
-            { "battleNetBroadcasts", "Show Battle.net broadcasts" }, { "battleNetConversations", "Show Battle.net conversation notices", true } },
-        eventFilters = { BN_INLINE_TOAST_ALERT = "battleNetSocial", BN_INLINE_TOAST_BROADCAST = "battleNetBroadcasts",
-            BN_INLINE_TOAST_BROADCAST_INFORM = "battleNetBroadcasts", BN_INLINE_TOAST_CONVERSATION = "battleNetConversations" },
+        filters = addon.WithChannelNoticeFilters({
+            { "system", "Show system messages", true, "SYSTEM" },
+            { "battleNetSystem", "Show Battle.net system messages", true, "BN" },
+            { "battleNetSocial", "Show Battle.net social alerts", true, "BN_INLINE_TOAST_ALERT" },
+            { "battleNetBroadcasts", "Show Battle.net broadcasts", false, "BN_INLINE_TOAST_BROADCAST" },
+            { "ownBattleNetBroadcasts", "Show your Battle.net broadcast confirmations", false, "BN_INLINE_TOAST_BROADCAST_INFORM", "battleNetBroadcasts" },
+            { "battleNetConversations", "Show Battle.net conversation notices", true, "BN_INLINE_TOAST_CONVERSATION" },
+            { "ignoredNotices", "Show ignored-recipient notices", true, "IGNORED" },
+            { "offlineNotices", "Show offline Battle.net recipient notices", true, "BN_WHISPER_PLAYER_OFFLINE" },
+        }, "fallback"),
         defaultMinimized = true,
     },
     {
         key = "lootChat", settingsKey = "lootSettings", title = "Loot", persistByDefault = true,
         events = { CHAT_MSG_LOOT = "LOOT", CHAT_MSG_MONEY = "MONEY", CHAT_MSG_CURRENCY = "CURRENCY" },
+        filters = { { "loot", "Show item loot", true, "LOOT" }, { "money", "Show money", true, "MONEY" },
+            { "currency", "Show currency", true, "CURRENCY" } },
         defaultMinimized = true,
         preformatted = true,
     },
@@ -291,25 +327,40 @@ local CHANNELS = {
         key = "generalChat", settingsKey = "generalSettings", title = "General", sendType = "CHANNEL",
         defaultMinimized = true,
         events = { CHAT_MSG_CHANNEL = "CHANNEL" }, channelID = generalChannelID, getTarget = generalChannelTarget,
-        filters = { { "channelNotices", "Show routine channel notices" } },
+        filters = addon.WithChannelNoticeFilters({ { "general", "Show General", true, "CHANNEL" } }),
     },
     {
         key = "tradeChat", settingsKey = "tradeSettings", title = "Trade", sendType = "CHANNEL",
         defaultMinimized = true,
-        events = { CHAT_MSG_CHANNEL = "CHANNEL" }, channelID = function() return TRADE_CHANNEL_ID end,
-        getTarget = tradeChannelTarget,
-        filters = { { "channelNotices", "Show routine channel notices" } },
+        events = { CHAT_MSG_CHANNEL = "CHANNEL" }, getTarget = tradeChannelTarget,
+        channelFilter = addon.GetTradeChannelFilter, defaultChannelFilter = "trade",
+        filters = addon.WithChannelNoticeFilters({ { "trade", "Show Trade", true }, { "tradeLocal", "Show TradeLocal", true },
+            { "services", "Show Services", true } }),
+    },
+    {
+        key = "defenseChat", settingsKey = "defenseSettings", title = "Defense", sendType = "CHANNEL",
+        defaultMinimized = true,
+        events = { CHAT_MSG_CHANNEL = "CHANNEL" }, getTarget = defenseChannelTarget,
+        isAvailable = function() return defenseChannelTarget() ~= nil end,
+        membershipEvents = { "CHANNEL_UI_UPDATE", "ZONE_CHANGED_NEW_AREA" },
+        channelFilter = addon.GetDefenseChannelFilter,
+        filters = addon.WithChannelNoticeFilters({ { "localDefense", "Show LocalDefense", true } }),
     },
     {
         key = "encounterChat", settingsKey = "encounterSettings", title = "Encounter", defaultMinimized = true,
         defaultHiddenMode = "none", passive = true, sessionOnly = true,
         events = { CHAT_MSG_RAID_BOSS_EMOTE = "RAID_BOSS_EMOTE", CHAT_MSG_RAID_BOSS_WHISPER = "RAID_BOSS_WHISPER" },
+        filters = { { "bossEmotes", "Show boss emotes", true, "RAID_BOSS_EMOTE" },
+            { "bossWhispers", "Show boss whispers", true, "RAID_BOSS_WHISPER" } },
     },
     {
         key = "battlegroundChat", settingsKey = "battlegroundSettings", title = "Battleground Updates", defaultMinimized = true,
         defaultHiddenMode = "none", sessionOnly = true, clearOnLeave = true, isAvailable = inBattleground,
         membershipEvents = { "ZONE_CHANGED_NEW_AREA" }, events = { CHAT_MSG_BG_SYSTEM_NEUTRAL = "BG_SYSTEM_NEUTRAL",
             CHAT_MSG_BG_SYSTEM_ALLIANCE = "BG_SYSTEM_ALLIANCE", CHAT_MSG_BG_SYSTEM_HORDE = "BG_SYSTEM_HORDE" },
+        filters = { { "neutralUpdates", "Show neutral updates", true, "BG_SYSTEM_NEUTRAL" },
+            { "allianceUpdates", "Show Alliance updates", true, "BG_SYSTEM_ALLIANCE" },
+            { "hordeUpdates", "Show Horde updates", true, "BG_SYSTEM_HORDE" } },
     },
     {
         key = "progressionChat", settingsKey = "progressionSettings", title = "Progression", defaultMinimized = true,
@@ -317,14 +368,31 @@ local CHANNELS = {
         events = { CHAT_MSG_ACHIEVEMENT = "ACHIEVEMENT", CHAT_MSG_COLLECTED_APPEARANCE = "COLLECTED_APPEARANCE",
             CHAT_MSG_SKILL = "SKILL", CHAT_MSG_TRADESKILLS = "TRADESKILLS", CHAT_MSG_COMBAT_XP_GAIN = "COMBAT_XP_GAIN",
             CHAT_MSG_COMBAT_HONOR_GAIN = "COMBAT_HONOR_GAIN", CHAT_MSG_COMBAT_FACTION_CHANGE = "COMBAT_FACTION_CHANGE" },
-        filters = { { "achievements", "Show achievements", true }, { "collections", "Show collected appearances", true },
-            { "professions", "Show skills and professions", true }, { "experience", "Show experience gains", true },
-            { "honor", "Show honor gains", true }, { "reputation", "Show reputation changes", true },
-            { "experiencePreviews", "Preview experience gains when hidden" } },
-        eventFilters = { ACHIEVEMENT = "achievements", COLLECTED_APPEARANCE = "collections", SKILL = "professions",
-            TRADESKILLS = "professions", COMBAT_XP_GAIN = "experience", COMBAT_HONOR_GAIN = "honor", COMBAT_FACTION_CHANGE = "reputation" },
+        filters = {
+            { "achievements", "Show achievements", true, "ACHIEVEMENT" },
+            { "collections", "Show collected appearances", true, "COLLECTED_APPEARANCE" },
+            { "skills", "Show skill changes", true, "SKILL", "professions" },
+            { "tradeskills", "Show profession messages", true, "TRADESKILLS", "professions" },
+            { "experience", "Show experience gains", true, "COMBAT_XP_GAIN" },
+            { "honor", "Show honor gains", true, "COMBAT_HONOR_GAIN" },
+            { "reputation", "Show reputation changes", true, "COMBAT_FACTION_CHANGE" },
+            { "experiencePreviews", "Preview experience gains when hidden" },
+        },
     },
 }
+
+-- Each checkbox declares which saved/live message type it controls. Numbered feeds can also supply a source key.
+local function messageFilter(filters, options)
+    local byType = {}
+    for _, filter in ipairs(filters or {}) do
+        if filter[4] then byType[filter[4]] = filter[1] end
+    end
+    return function(chatType, feed, routine)
+        local key = byType[chatType]
+        return (not key or options[key] == true) and (not feed or options[feed] == true)
+            and (not routine or options.channelNotices == true)
+    end
+end
 
 local function finiteNumber(value, fallback)
     if type(value) == "number" and value > -math.huge and value < math.huge then
@@ -376,9 +444,10 @@ local function historySeparator(previous, entry)
     return "--- " .. longDate(entry.date)
 end
 
-local function createScrollback(saved)
+local function createScrollback(saved, global)
     local session = newSessionID()
-    local policies, batches, trim, clear = {}, {}, {}, {}
+    local policies, batches, clear = {}, {}, {}
+    local trim
     local lastWrite, scheduled
 
     local empty = {}
@@ -393,24 +462,25 @@ local function createScrollback(saved)
     local function flush()
         lastWrite = GetTime()
         for scope in pairs(clear) do saved[scope] = nil end
-        for scope in pairs(trim) do
-            local bucket, limit = saved[scope], policies[scope].scrollbackLimit
-            if bucket then
-                for key, entries in pairs(bucket.chats) do
-                    bucket.chats[key] = recentMessages(entries, nil, limit)
+        local limit = global.scrollbackLimit
+        if trim then
+            for _, bucket in pairs(saved) do
+                if type(bucket) == "table" and type(bucket.chats) == "table" and bucket.limit ~= limit then
+                    for key, entries in pairs(bucket.chats) do
+                        bucket.chats[key] = recentMessages(entries, nil, limit)
+                    end
+                    bucket.limit = limit
                 end
-                bucket.limit = limit
             end
         end
         for scope, chats in pairs(batches) do
-            local limit = policies[scope].scrollbackLimit
             local bucket = saved[scope] or { limit = limit, chats = {} }
             saved[scope] = bucket
             for key, pending in pairs(chats) do
                 bucket.chats[key] = recentMessages(bucket.chats[key], pending, limit)
             end
         end
-        batches, trim, clear = {}, {}, {}
+        batches, trim, clear = {}, nil, {}
     end
 
     local function schedule()
@@ -431,11 +501,17 @@ local function createScrollback(saved)
         configure = function(scope, options)
             policies[scope] = options
             if not options.saveScrollback then
-                batches[scope], trim[scope] = nil, nil
+                batches[scope] = nil
                 if saved[scope] then clear[scope] = true; schedule() end
-            elseif saved[scope] and saved[scope].limit ~= options.scrollbackLimit then
-                trim[scope] = true
-                schedule()
+            end
+        end,
+        refreshLimit = function()
+            for _, bucket in pairs(saved) do
+                if type(bucket) == "table" and type(bucket.chats) == "table" and bucket.limit ~= global.scrollbackLimit then
+                    trim = true
+                    schedule()
+                    return
+                end
             end
         end,
         tag = function(entry)
@@ -448,12 +524,12 @@ local function createScrollback(saved)
             local chats = batches[scope] or {}
             local pending = chats[key] or {}
             batches[scope], chats[key] = chats, pending
-            if #pending >= options.scrollbackLimit then
-                repeat table.remove(pending, 1) until #pending < options.scrollbackLimit
-            end
+            local limit = global.scrollbackLimit
+            while #pending >= limit do table.remove(pending, 1) end
             -- Don't persist session-specific line IDs, player GUIDs or Battle.net account IDs.
             local copy = { text = entry.text, sender = publicString(entry.sender), chatType = entry.chatType,
-                senderClass = entry.senderClass, colorType = entry.colorType, session = entry.session, date = entry.date }
+                senderClass = entry.senderClass, colorType = entry.colorType, channelFilter = entry.channelFilter,
+                session = entry.session, date = entry.date }
             pending[#pending + 1] = copy
             schedule()
             return copy
@@ -468,7 +544,7 @@ local function createScrollback(saved)
             if not options.saveScrollback then return end
             local entries = not clear[scope] and bucket and bucket.chats[key]
             local pending = batches[scope] and batches[scope][key]
-            if entries or pending then return recentMessages(entries, pending, options.scrollbackLimit) end
+            if entries or pending then return recentMessages(entries, pending, global.scrollbackLimit) end
         end,
     }
 end
@@ -702,7 +778,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
     messages:SetFontObject(ChatFontNormal)
     local historyLines
     local function applyHistoryLimit()
-        local storedLines = options.saveScrollback and (2 * options.scrollbackLimit - 1) or 0
+        local storedLines = options.saveScrollback and (2 * global.scrollbackLimit - 1) or 0
         historyLines = math.max(HISTORY_LIMIT, storedLines)
         messages:SetMaxLines(historyLines)
     end
@@ -851,7 +927,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
         local hasSender = senderIsSecret or (type(sender) == "string" and sender ~= "")
         local shortSender
         -- Restricted names can be displayed, but not inspected or shortened.
-        if hasSender and not options.showLastNames and not senderIsSecret and not chatType:match("^MONSTER_") then
+        if hasSender and not global.showLastNames and not senderIsSecret and not chatType:match("^MONSTER_") then
             shortSender = sender:match("^([^%s]+)%s+%S")
         end
 
@@ -908,13 +984,13 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
         return text, 1, 1, 1
     end
 
-    local function allows(chatType)
-        local filter = channel.eventFilters and channel.eventFilters[chatType]
-        return not filter or options[filter] == true
-    end
+    local allows = messageFilter(channel.filters, options)
 
     local function renderLine(line)
-        if type(line) == "table" and not allows(line.chatType) then return end
+        if type(line) == "table" then
+            local feed = line.channelFilter or (line.chatType == "CHANNEL" and channel.defaultChannelFilter)
+            if not line.addonFeedback and not allows(line.chatType, feed, line.routine) then return end
+        end
         if type(line) == "string" then
             messages:AddMessage(line, 0.65, 0.65, 0.65)
         else
@@ -933,7 +1009,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
         previousEntry = entry
     end
     function stackRow.printSystem(text)
-        local entry = { chatType = "SYSTEM", text = text }
+        local entry = { chatType = "SYSTEM", text = text, addonFeedback = true }
         scrollback.tag(entry)
         appendHistory(entry)
         messages:ScrollToBottom()
@@ -1047,7 +1123,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
     end
 
     local function startPreview(frame)
-        previewFrame, previewElapsed, previewDuration = frame, 0, addon.GetVisibilityTimeout(global, options)
+        previewFrame, previewElapsed, previewDuration = frame, 0, options.windowSeconds
         -- Refresh an active preview from its current opacity instead of flashing back to zero.
         previewStartAlpha = frame:IsShown() and frame:GetAlpha() or 0
         setPreviewAlpha(frame, previewStartAlpha)
@@ -1293,9 +1369,12 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
     end
 
     -- Feedback is not conversation activity and is never written to SavedVariables.
-    local function addNotice(text, chatType, notify)
+    local function addNotice(text, chatType, notify, feed, routine)
         if not available or not hasMessageText(text) then return false end
-        local entry = { text = text, chatType = chatType or "SYSTEM" }
+        chatType = chatType or "SYSTEM"
+        -- A disabled notice for a known destination is handled, not rerouted to System Messages.
+        if not allows(chatType, feed, routine) then return true end
+        local entry = { text = text, chatType = chatType, channelFilter = feed, routine = routine }
         appendLine(entry)
         if notify then showNewEntry(entry) end
         return true
@@ -1304,6 +1383,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
     local lastMOTD, motdGuild
     local function showMOTD(text)
         if not available then lastMOTD, motdGuild = nil, nil; return end
+        if not allows("GUILD_MOTD") then return end
         local currentGuild = guildScrollbackKey()
         if currentGuild ~= motdGuild then motdGuild, lastMOTD = currentGuild, nil end
         text = publicString(text)
@@ -1329,6 +1409,11 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
         if not available then return end
         if event == "GUILD_MOTD" then showMOTD(text); return end
         if channel.channelID and ((issecretvalue and issecretvalue(zoneChannelID)) or zoneChannelID ~= channel.channelID()) then return end
+        local channelFilter
+        if channel.channelFilter then
+            channelFilter = channel.channelFilter(zoneChannelID, channelBaseName, channelName)
+            if not channelFilter then return end
+        end
         if chatType == "GUILD" then
             if issecretvalue and issecretvalue(discordInfo) then return end
             local userID = type(discordInfo) == "table" and discordInfo.userID
@@ -1337,7 +1422,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
                 chatType = "GUILD_DISCORD"
             end
         end
-        if not allows(chatType) or not hasMessageText(text) then return end
+        if not allows(chatType, channelFilter) or not hasMessageText(text) then return end
         if channel.transient then layout.hasMessages = true end
         local key = syncScrollbackKey()
         loadScrollback()
@@ -1357,7 +1442,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
             senderClass = playerClass(guid)
         end
         local entry = { chatType = chatType, text = text, sender = sender, senderClass = senderClass,
-            colorType = colorType, lineID = lineID, bnetAccountID = bnetAccountID }
+            colorType = colorType, lineID = lineID, bnetAccountID = bnetAccountID, channelFilter = channelFilter }
         if chatType == "GUILD_ITEM_LOOTED" and publicString(text) and publicString(sender) and text:find("$s", 1, true) then
             local name = formatSender(entry, sender)
             entry.text, entry.sender, entry.senderClass = text:gsub("%$s", function() return name end), nil, nil
@@ -1382,10 +1467,6 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
             if offset and messages.SetScrollOffset then messages:SetScrollOffset(offset) end
         end
         if #toastEntries > 0 then renderToast() end
-    end
-    local function refreshNames()
-        refreshHistory()
-        shared.refresh()
     end
 
     local function stackChrome(composerVisible)
@@ -1454,20 +1535,19 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
         receiveMessage = receiveMessage,
         addNotice = addNotice,
         setListMembers = function(action) channel.listMembers = action end,
-        showsChannelNotices = function() return options.channelNotices == true end,
         isAvailable = function() return available end,
         refreshAvailability = channel.isAvailable and refreshAvailability,
         refreshFilters = function()
             stopEffects()
             shared.remove(stackRow)
-            refreshNames()
+            refreshHistory()
+            shared.refresh()
             if channel.isAvailable then refreshAvailability() end
         end,
         applyFontSize = function()
             applyFontSize()
             if #toastEntries > 0 then renderToast() end
         end,
-        refreshNames = refreshNames,
         refreshHistory = refreshHistory,
         placeButton = placeButton,
         setHiddenMessageMode = setHiddenMessageMode,
@@ -1481,31 +1561,34 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
 end
 
 
-function addon.GetVisibilityTimeout(global, options)
-    return (options.overrideWindowSeconds and options.windowSeconds) or global.windowSeconds
-end
-
-local function initializeOptions(options, persistByDefault, channel)
+local function initializeOptions(options, persistByDefault, channel, legacyWindowSeconds)
     channel = channel or {}
     if channel.sessionOnly then options.saveScrollback = false
     elseif type(options.saveScrollback) ~= "boolean" then options.saveScrollback = not not persistByDefault end
     for _, filter in ipairs(channel.filters or {}) do
-        if type(options[filter[1]]) ~= "boolean" then options[filter[1]] = filter[3] == true end
+        local key, default = filter[1], filter[3]
+        if type(options[key]) ~= "boolean" then
+            local previous = filter[5] and options[filter[5]]
+            if type(previous) == "boolean" then default = previous end
+            options[key] = default == true
+        end
     end
-    options.scrollbackLimit = math.min(addon.MAX_SCROLLBACK_LIMIT,
-        math.max(1, math.floor(finiteNumber(options.scrollbackLimit, DEFAULT_SCROLLBACK_LIMIT))))
-    if type(options.showLastNames) ~= "boolean" then options.showLastNames = true end
+    options.scrollbackLimit = nil -- The limit now applies globally.
+    options.showLastNames = nil
     if options.hiddenMessageMode == "glow" then options.hiddenMessageMode = "none" end
     if options.previousNonNotificationMode == "glow" then options.previousNonNotificationMode = "none" end
     if not HIDDEN_MODES[options.hiddenMessageMode] then options.hiddenMessageMode = channel.defaultHiddenMode or "notification" end
-    options.overrideWindowSeconds = options.overrideWindowSeconds == true
-    options.windowSeconds = addon.NormalizeVisibilityTimeout(options.windowSeconds)
+    local savedTimeout = options.overrideWindowSeconds ~= false and addon.NormalizeVisibilityTimeout(options.windowSeconds)
+    options.windowSeconds = savedTimeout or legacyWindowSeconds or addon.DEFAULT_WINDOW_SECONDS
+    options.overrideWindowSeconds = nil
 end
 
-local function createWhisperRouter(stack, shared, global, category, chatControls, scrollback)
+local function createWhisperRouter(stack, shared, global, category, chatControls, scrollback, legacyWindowSeconds)
     if type(StackChatDB.whisperSettings) ~= "table" then StackChatDB.whisperSettings = {} end
     local defaults = StackChatDB.whisperSettings
-    initializeOptions(defaults, true)
+    local settings = { filters = WHISPER_FILTERS }
+    initializeOptions(defaults, true, settings, legacyWindowSeconds)
+    local allows = messageFilter(WHISPER_FILTERS, defaults)
     scrollback.configure("whisperSettings", defaults)
     local conversations, byKey, byAccount = {}, {}, {}
     local records, rosterGUID, lastIncoming, unknown
@@ -1543,6 +1626,7 @@ local function createWhisperRouter(stack, shared, global, category, chatControls
         local contact = { key = key, target = target, title = title, layout = layout }
         local channel = {
             transient = true, title = title, settingsKey = "whisperSettings", events = WHISPER_EVENTS,
+            filters = WHISPER_FILTERS,
             getHistoryKey = function() return contact.key end,
             deleteWhisper = function() deleteConversation(contact) end,
             sendType = (target or key) and "WHISPER",
@@ -1662,9 +1746,9 @@ local function createWhisperRouter(stack, shared, global, category, chatControls
         return contact.controls
     end
 
-    addon.RegisterSettings(category, "Whispers", defaults, global, {
-        refreshNames = function()
-            for _, contact in ipairs(conversations) do contact.controls.refreshNames() end
+    addon.RegisterSettings(category, "Whispers", defaults, {
+        refreshFilters = function()
+            for _, contact in ipairs(conversations) do contact.controls.refreshFilters() end
         end,
         setHiddenMessageMode = function(mode)
             for _, contact in ipairs(conversations) do contact.controls.setHiddenMessageMode(mode) end
@@ -1677,7 +1761,7 @@ local function createWhisperRouter(stack, shared, global, category, chatControls
             scrollback.configure("whisperSettings", defaults)
             for _, contact in ipairs(conversations) do contact.controls.refreshScrollback() end
         end,
-    })
+    }, settings)
 
     local receiver = CreateFrame("Frame")
     for event in pairs(WHISPER_EVENTS) do receiver:RegisterEvent(event) end
@@ -1685,7 +1769,7 @@ local function createWhisperRouter(stack, shared, global, category, chatControls
     receiver:RegisterEvent("PLAYER_ENTERING_WORLD")
     receiver:SetScript("OnEvent", function(_, event, text, sender, ...)
         if not WHISPER_EVENTS[event] then restoreConversations(); return end
-        if not hasMessageText(text) then return end
+        if not allows(WHISPER_EVENTS[event]) or not hasMessageText(text) then return end
         -- The eleventh argument after sender is the Battle.net account ID (event argument 13).
         local target, battleNet, name = whisperRecipient(event, sender, select(11, ...))
         local controls = getConversation(target, battleNet, name)
@@ -1737,8 +1821,8 @@ local function registerDeliveryNotices(findWhisper, findChannel, system)
             if chat and chat.addNotice(text, chatType) then return end
         else
             local _, channelName, _, _, zone, slot, baseName = ...
-            local chat = findChannel(zone, slot, baseName, channelName)
-            if chat and chat.addNotice(text, chatType, true) then return end
+            local chat, feed = findChannel(zone, slot, baseName, channelName)
+            if chat and chat.addNotice(text, chatType, true, feed) then return end
         end
         if not away then system.addNotice(text, chatType, true) end
     end)
@@ -1755,19 +1839,30 @@ loader:SetScript("OnEvent", function(self, _, loadedAddon)
     if type(StackChatDB.global) ~= "table" then StackChatDB.global = {} end
     local global = StackChatDB.global
     if not BUTTON_ANCHORS[global.buttonCorner] then global.buttonCorner = "BELOWLEFT" end
-    global.windowSeconds = addon.NormalizeVisibilityTimeout(global.windowSeconds) or DEFAULT_WINDOW_SECONDS
+    local legacyWindowSeconds = addon.NormalizeVisibilityTimeout(global.windowSeconds)
+    global.windowSeconds = nil
+    global.scrollbackLimit = math.min(addon.MAX_SCROLLBACK_LIMIT,
+        math.max(1, math.floor(finiteNumber(global.scrollbackLimit, DEFAULT_SCROLLBACK_LIMIT))))
     global.hideStockChat = global.hideStockChat ~= false
     global.separateWhispers = global.separateWhispers ~= false
+    if type(global.showLastNames) ~= "boolean" then
+        -- Use the old Local chat preference when upgrading from per-chat name settings.
+        global.showLastNames = type(StackChatDB.settings) ~= "table" or StackChatDB.settings.showLastNames ~= false
+    end
 
     local _, defaultSize = ChatFontNormal:GetFont()
     local legacySize = type(StackChatDB.settings) == "table" and StackChatDB.settings.fontSize
     local size = finiteNumber(global.fontSize, finiteNumber(legacySize, defaultSize))
     global.fontSize = math.max(MIN_FONT_SIZE, math.min(MAX_FONT_SIZE, math.floor(size + 0.5)))
     if type(StackChatDB.scrollback) ~= "table" then StackChatDB.scrollback = {} end
-    local scrollback = createScrollback(StackChatDB.scrollback)
+    local scrollback = createScrollback(StackChatDB.scrollback, global)
     local stack = addon.CreateChatStack(StackChatDB.stack, MIN_WIDTH)
     local shared = addon.CreateMinimizedChat(stack, global, CHAT_TOP_PADDING, longDate)
     local chatControls = {}
+    local function refreshHistories()
+        for _, controls in ipairs(chatControls) do controls.refreshHistory() end
+        shared.refresh()
+    end
     local colorEvents = CreateFrame("Frame")
     local repaintQueued
     colorEvents:RegisterEvent("UPDATE_CHAT_COLOR")
@@ -1782,8 +1877,7 @@ loader:SetScript("OnEvent", function(self, _, loadedAddon)
         repaintQueued = true
         C_Timer.After(0, function()
             repaintQueued = false
-            for _, controls in ipairs(chatControls) do controls.refreshHistory() end
-            shared.refresh()
+            refreshHistories()
         end)
     end)
     local setStockChatHidden = addon.CreateStockChatVisibility(global.hideStockChat)
@@ -1804,13 +1898,18 @@ loader:SetScript("OnEvent", function(self, _, loadedAddon)
             for _, controls in ipairs(chatControls) do controls.applyFontSize() end
             shared.refresh()
         end,
+        refreshHistories = refreshHistories,
+        applyScrollbackLimit = function()
+            scrollback.refreshLimit()
+            for _, controls in ipairs(chatControls) do controls.refreshScrollback() end
+        end,
     }, MIN_FONT_SIZE, MAX_FONT_SIZE)
     local windows = {}
     local function addChannel(channel)
         if type(StackChatDB[channel.key]) ~= "table" then StackChatDB[channel.key] = {} end
         if type(StackChatDB[channel.settingsKey]) ~= "table" then StackChatDB[channel.settingsKey] = {} end
         local options = StackChatDB[channel.settingsKey]
-        initializeOptions(options, channel.persistByDefault, channel)
+        initializeOptions(options, channel.persistByDefault, channel, legacyWindowSeconds)
         scrollback.configure(channel.settingsKey, options)
         local controls = createChatWindow(channel, StackChatDB[channel.key], options, global, stack, shared, scrollback)
         local refreshScrollback = controls.refreshScrollback
@@ -1819,14 +1918,14 @@ loader:SetScript("OnEvent", function(self, _, loadedAddon)
             refreshScrollback()
         end
         chatControls[#chatControls + 1] = controls
-        addon.RegisterSettings(category, channel.title, options, global, controls, channel)
+        addon.RegisterSettings(category, channel.title, options, controls, channel)
         windows[channel.key] = controls
         return controls
     end
     for _, channel in ipairs(CHANNELS) do addChannel(channel) end
     local whispers, findWhisper
     if global.separateWhispers then
-        whispers = createWhisperRouter(stack, shared, global, category, chatControls, scrollback)
+        whispers = createWhisperRouter(stack, shared, global, category, chatControls, scrollback, legacyWindowSeconds)
         findWhisper = whispers.findExisting
     else
         local channel = createWhisperChannel()
@@ -1845,6 +1944,8 @@ loader:SetScript("OnEvent", function(self, _, loadedAddon)
             membershipEvents = { "CVAR_UPDATE" }, events = { CHAT_MSG_VOICE_TEXT = "VOICE_TEXT" },
         })
     end
+    legacyWindowSeconds = nil -- Channels added later start with the standard timeout.
+    scrollback.refreshLimit()
     stack:Start()
     setSocialButtonShown = addon.CreateSocialButton(global, shared.getHeaderPosition())
     addon.RegisterChatInputBindings(global, whispers, { windows.partyChat, windows.guildChat, windows.localChat })

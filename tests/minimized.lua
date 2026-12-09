@@ -82,6 +82,7 @@ local function widget(kind, name, parent)
     function f:IsEnabled() return rawget(self, 'enabled') ~= false end
     function f:SetChecked(on) self.checked = on end
     function f:GetChecked() return rawget(self, 'checked') end
+    function f:SetScrollChild(body) self.scrollChild = body end
     function f:SetAlpha(a) self.alpha = a end
     function f:GetAlpha() return self.alpha end
     function f:SetParent(p) self.parent = p end
@@ -218,7 +219,7 @@ C_ChatInfo = {
     SendChatMessage = function(...) table.insert(sent, {...}) end,
     GetGeneralChannelID = function() return 1 end,
     GetGeneralChannelLocalID = function() return 7 end,
-    GetChannelShortcutForChannelID = function() return 'Trade' end,
+    GetChannelShortcutForChannelID = function(id) if id == 2 then return 'Trade' end end,
 }
 function GetChannelName(name) assert(name == 'Trade'); return 4 end
 function IsLoggedIn() return false end
@@ -248,6 +249,8 @@ local db = { generalChat = { shown = true }, tradeChat = { shown = true, minimiz
 initialize(db)
 assert(db.generalChat.state == 'minimized' and db.tradeChat.state == 'minimized' and db.systemChat.state == 'minimized')
 assert(db.localChat.state == 'docked' and db.tradeChat.minimized == nil)
+assert(db.global.showLastNames, 'full player names remain the default')
+assert(db.settings.windowSeconds == 10, 'new chats default to a 10-second window timeout')
 assert(db.guildSettings.hiddenMessageMode == 'none' and db.tradeSettings.previousNonNotificationMode == 'none',
     'legacy Glow choices must not turn into pop-up notifications')
 local localChat, guild, system, general, trade, input, driver, binding, dropdown, header, sharedTitle, tradeMode, generalMode
@@ -256,7 +259,9 @@ for _, f in ipairs(frames) do
     if f.events.CHAT_MSG_SAY then localChat = f end
     if f.events.CHAT_MSG_GUILD then guild = f end
     if f.events.CHAT_MSG_SYSTEM then system = f end
-    if f.events.CHAT_MSG_CHANNEL then if not general then general = f else trade = f end end
+    if f.events.CHAT_MSG_CHANNEL then
+        if not general then general = f elseif not trade then trade = f end
+    end
     if not input and f.kind == 'EditBox' then input = f end
     if f.kind == 'DropdownButton' and f.parent.parts[1] then
         local title = f.parent.parts[1]
@@ -698,8 +703,8 @@ end
 floating = placementOf(general)
 assert(floating.movable and floating.resizable and db.generalChat.floating.adjusting == true)
 assert(floating:GetWidth() == 260 and floating:GetLeft() == 590)
--- Use a fresh queue and an intentionally conflicting per-chat override to exercise real enqueue events.
-initialize({ global = { windowSeconds = 10 }, generalSettings = { overrideWindowSeconds = true, windowSeconds = 2 } })
+-- Shared timing stays at its standard value even with old global values and different per-chat timeouts.
+initialize({ global = { windowSeconds = 120 }, generalSettings = { overrideWindowSeconds = true, windowSeconds = 2 } })
 local timingToast, timingChat
 for _, f in ipairs(frames) do
     if f.scripts.OnUpdate and f.parent ~= UIParent then timingToast = f end
@@ -880,8 +885,10 @@ do
 end
 
 do
-    local timeoutDB = { global = { windowSeconds = 29 }, settings = { hiddenMessageMode = 'window' },
-        guildSettings = { overrideWindowSeconds = true, windowSeconds = 6 } }
+    local timeoutDB = { global = { windowSeconds = 29 },
+        settings = { hiddenMessageMode = 'window', overrideWindowSeconds = false, windowSeconds = 60 },
+        guildSettings = { overrideWindowSeconds = true, windowSeconds = 6 },
+        whisperSettings = { overrideWindowSeconds = true, windowSeconds = 2 } }
     initialize(timeoutDB)
     local function durationDropdown(panelTitle, label)
         for _, f in ipairs(frames) do
@@ -889,14 +896,20 @@ do
                 and f.points.TOPLEFT and f.points.TOPLEFT[1]:GetText() == label then return f end
         end
     end
-    local globalTimeout = assert(durationDropdown('StackChat', 'Default visibility timeout'))
+    for _, f in ipairs(frames) do
+        for _, part in ipairs(f.parts) do
+            assert(part:GetText() ~= 'Default visibility timeout' and part:GetText() ~= 'Override default visibility timeout',
+                'the old global setting and override checkboxes must not be registered')
+        end
+    end
     local localTimeout = assert(durationDropdown('Local', 'Visibility timeout'))
     local guildTimeout = assert(durationDropdown('Guild', 'Visibility timeout'))
-    assert(timeoutDB.global.windowSeconds == 30 and globalTimeout:GetText() == '30s')
-    assert(timeoutDB.guildSettings.windowSeconds == 5 and guildTimeout:GetText() == '5s' and guildTimeout:IsEnabled())
-    assert(localTimeout:GetText() == '30s' and not localTimeout:IsEnabled())
-    click(localTimeout); assert(not localTimeout:IsMenuOpen())
-
+    local whisperTimeout = assert(durationDropdown('Whispers', 'Visibility timeout'))
+    assert(timeoutDB.global.windowSeconds == nil and timeoutDB.settings.overrideWindowSeconds == nil
+        and timeoutDB.guildSettings.overrideWindowSeconds == nil and timeoutDB.whisperSettings.overrideWindowSeconds == nil)
+    assert(localTimeout:GetText() == '30s' and localTimeout:IsEnabled(), 'inherit the old effective value, not an inactive override')
+    assert(guildTimeout:GetText() == '5s' and guildTimeout:IsEnabled(), 'migrate previously active overrides')
+    assert(whisperTimeout:GetText() == '2s' and whisperTimeout:IsEnabled(), 'separate whispers retain their timeout')
     local function selectTimeout(control, value, label)
         click(control)
         assert(menuLabels(menu) == '2s, 5s, 10s, 30s, 1m, 2m')
@@ -905,23 +918,10 @@ do
         control:SignalUpdate()
         assert(control:GetText() == label)
     end
-    selectTimeout(globalTimeout, 60, '1m'); assert(timeoutDB.global.windowSeconds == 60)
-    selectTimeout(globalTimeout, 120, '2m'); assert(timeoutDB.global.windowSeconds == 120)
-    local panel = localTimeout:GetParent()
-    panel:fire('OnShow')
-    assert(localTimeout:GetText() == '2m' and not localTimeout:IsEnabled())
-    local override
-    for _, part in ipairs(panel.parts) do
-        if part:GetText() == 'Override default visibility timeout' then override = part.points.LEFT[1] end
-    end
-    local function setOverride(on)
-        override:SetChecked(on); override:fire('OnClick')
-        assert(localTimeout:IsEnabled() == on and timeoutDB.settings.overrideWindowSeconds == on)
-    end
-    setOverride(true); assert(timeoutDB.settings.windowSeconds == 120 and localTimeout:GetText() == '2m')
     selectTimeout(localTimeout, 5, '5s')
-    setOverride(false); assert(localTimeout:GetText() == '2m' and timeoutDB.settings.windowSeconds == 5)
-    setOverride(true); assert(localTimeout:GetText() == '5s')
+    selectTimeout(guildTimeout, 60, '1m')
+    assert(timeoutDB.settings.windowSeconds == 5 and timeoutDB.guildSettings.windowSeconds == 60
+        and timeoutDB.whisperSettings.windowSeconds == 2)
 
     local localWindow, lootWindow, sharedToast
     for _, f in ipairs(frames) do
@@ -930,18 +930,18 @@ do
         if f.scripts.OnUpdate and f.parent ~= UIParent then sharedToast = f end
     end
     local button = chatButton(localWindow)
-    localWindow:fire('OnEvent', 'CHAT_MSG_SAY', 'Testing a chat override', 'Sender')
+    localWindow:fire('OnEvent', 'CHAT_MSG_SAY', 'Testing a chat timeout', 'Sender')
     button:fire('OnUpdate', 4.75); assert(localWindow:IsVisible() and localWindow:GetAlpha() == 1)
     button:fire('OnUpdate', 1.25); assert(localWindow:GetAlpha() == .5)
     button:fire('OnUpdate', 1); assert(not localWindow:IsVisible())
 
-    lootWindow:fire('OnEvent', 'CHAT_MSG_LOOT', 'Testing the global timeout')
-    advanceToast(sharedToast, 119.75); assert(sharedToast:IsVisible() and sharedToast:GetAlpha() == 1)
+    lootWindow:fire('OnEvent', 'CHAT_MSG_LOOT', 'Testing standard Shared timing')
+    advanceToast(sharedToast, 9.75); assert(sharedToast:IsVisible() and sharedToast:GetAlpha() == 1)
     advanceToast(sharedToast, 1.25); assert(sharedToast:GetAlpha() == .5)
     advanceToast(sharedToast, 1); assert(not sharedToast:IsVisible())
     initialize(timeoutDB)
-    assert(durationDropdown('StackChat', 'Default visibility timeout'):GetText() == '2m')
     assert(durationDropdown('Local', 'Visibility timeout'):GetText() == '5s')
+    assert(durationDropdown('Guild', 'Visibility timeout'):GetText() == '1m')
 end
 
 -- Native bag and chat item links share one insertion route.
@@ -1065,16 +1065,30 @@ do
     function SetItemRef(payload, text, button, frame) nativeClick = {payload, text, button, frame} end
     ChatFrameUtil = { SendTellWithMessage = function(...) nativeTell = {...} end }
     initialize({global = {hideStockChat = false, separateWhispers = false}, settings = {showLastNames = false}})
-    local localWindow, whispers, sharedToast
+    local localWindow, whispers, sharedToast, showLastNames
     for _, f in ipairs(frames) do
+        for _, part in ipairs(f.parts) do
+            if part:GetText() == 'Show player last names' then
+                assert(not showLastNames and not f:GetParent() and f.parts[1]:GetText() == 'StackChat',
+                    'the names checkbox belongs only to the main settings')
+                showLastNames = part.points.LEFT[1]
+            end
+        end
         if f.events.CHAT_MSG_SAY then localWindow = f end
         if f.events.CHAT_MSG_WHISPER then whispers = f end
         if f.scripts.OnUpdate and f.hyperlinks then sharedToast = f end
         if f.scripts.OnUpdate and f.parent == UIParent then driver = f end
     end
+    assert(showLastNames and not showLastNames:GetChecked() and StackChatDB.global.showLastNames == false,
+        'preserve the old Local preference when moving it to the global checkbox')
+    local function setLastNames(show)
+        showLastNames:SetChecked(show); showLastNames:fire('OnClick')
+        assert(StackChatDB.global.showLastNames == show)
+    end
     local history = child(localWindow, 'ScrollingMessageFrame')
     local payload = 'player:Other Player-Realm:17:SAY:'
     local playerLink = link(payload, '[|cff3fc7ebOther|r]')
+    local fullPlayerLink = link(payload, '[|cff3fc7ebOther Player-Realm|r]')
     local function incoming()
         localWindow:fire('OnEvent', 'CHAT_MSG_SAY', 'hello', 'Other Player-Realm', nil, nil, nil, nil,
             nil, nil, nil, nil, 17, 'Player-1-ABCD')
@@ -1108,13 +1122,13 @@ do
     assert(not nativeClick, 'restricted links must not be forwarded')
     issecretvalue = oldSecret
 
-    StackChatDB.settings.showLastNames = true
+    setLastNames(true)
+    assert(history.messages[1] == fullPlayerLink .. ' says: hello', 'toggle must redraw existing history')
     incoming()
-    assert(history.messages[5] == link(payload, '[|cff3fc7ebOther Player-Realm|r]') .. ' says: hello')
+    assert(history.messages[5] == fullPlayerLink .. ' says: hello')
     localWindow:fire('OnEvent', 'CHAT_MSG_SAY', 'unknown class', 'New Player', nil, nil, nil, nil,
         nil, nil, nil, nil, nil, 'Player-1-FFFF')
     assert(history.messages[6] == link('player:New Player', '[New Player]') .. ' says: unknown class')
-    StackChatDB.settings.showLastNames = false
 
     local bnPayload = 'BNplayer:Real Friend:42:19:BN_WHISPER:'
     local bnHistory = child(whispers, 'ScrollingMessageFrame')
@@ -1124,6 +1138,9 @@ do
     assert(nativeClick[1] == bnPayload and nativeClick[4] == bnHistory)
     whispers:fire('OnEvent', 'CHAT_MSG_BN_WHISPER', 'hi', 'No Account')
     assert(bnHistory.messages[2] == '[No Account] hi', 'never treat an unresolved Battle.net sender as a character')
+    setLastNames(false)
+    assert(history.messages[1] == playerLink .. ' says: hello' and bnHistory.messages[1] == link(bnPayload, '[Real]') .. ' hi',
+        'all chat histories use the global toggle')
 
     click(chatButton(localWindow)); incoming(); tick()
     local toast
@@ -1133,10 +1150,16 @@ do
     assert(toast:IsVisible() and toast.parts[1]:GetText() == playerLink .. ' says: hello')
     toast:fire('OnHyperlinkClick', payload, playerLink, 'RightButton')
     assert(nativeClick[4] == toast)
+    setLastNames(true)
+    assert(toast.parts[1]:GetText() == fullPlayerLink .. ' says: hello', 'redraw docked toasts immediately')
+    setLastNames(false)
     contextAction(chatButton(localWindow), 'Minimize'); incoming()
     assert(sharedToast:IsVisible() and sharedToast.parts[1]:GetText() == playerLink .. ' says: hello')
     sharedToast:fire('OnHyperlinkClick', payload, playerLink, 'RightButton')
     assert(nativeClick[4] == sharedToast)
+    setLastNames(true)
+    assert(sharedToast.parts[1]:GetText() == fullPlayerLink .. ' says: hello', 'redraw the current Shared notification')
+    setLastNames(false)
 
     local oldFriends, oldTimer, oldShift, oldSystem = C_FriendList, C_Timer, IsShiftKeyDown, ChatTypeInfo.SYSTEM
     local oldNameUtil, oldWhoTag = C_NameUtil, WHO_TAG_EXACT
@@ -1322,15 +1345,16 @@ do
                 for _, part in ipairs(panel.parts) do
                     if part:GetText() == 'Save scrollback between sessions' then enabled = part.points.LEFT[1] end
                 end
-                return enabled, child(panel, 'EditBox')
+                return enabled, child(panel, 'EditBox'), panel
             end
         end
     end
-    local function setLimit(title, value)
-        local enabled, limit = settings(title)
-        assert(enabled:GetChecked() and limit:IsEnabled())
-        limit:SetText(tostring(value)); limit:fire('OnEnterPressed')
+    local function typeLimit(value)
+        local _, limit = settings('StackChat')
+        limit:SetFocus(); limit:SetText(tostring(value)); limit:fire('OnTextChanged', true)
+        return limit
     end
+    local function setLimit(value) typeLimit(value):fire('OnEnterPressed') end
     local function showFromShared(window, title)
         if window:IsVisible() then return end
         for _, f in ipairs(frames) do
@@ -1350,17 +1374,47 @@ do
         assert(#frame.messages == #expected, table.concat(frame.messages, ' | '))
         for i, text in ipairs(expected) do assert(frame.messages[i]:find(text, 1, true), frame.messages[i]) end
     end
-    local db = { guildSettings = { hiddenMessageMode = 'none', showLastNames = false } }
+    local db = { global = { showLastNames = false },
+        guildSettings = { hiddenMessageMode = 'none', showLastNames = true, scrollbackLimit = 4 } }
     initialize(db)
     local saved = db.scrollback
     assert(next(saved) == nil and not conversation('John'))
     for _, title in ipairs({'Guild', 'Party', 'Loot', 'Whispers'}) do
         local enabled, limit = settings(title)
-        assert(enabled:GetChecked() and limit:GetText() == '50')
+        assert(enabled:GetChecked() and not limit, 'per-chat settings should retain only the save toggle')
     end
     for _, title in ipairs({'Local', 'System Messages', 'General', 'Trade'}) do
         local enabled, limit = settings(title)
-        assert(not enabled:GetChecked() and not limit:IsEnabled() and limit:GetText() == '50')
+        assert(not enabled:GetChecked() and not limit)
+    end
+    do
+        local _, limit, panel = settings('StackChat')
+        assert(limit:IsEnabled() and limit:GetText() == '50' and db.global.scrollbackLimit == 50)
+        assert(limit.points.LEFT[1]:GetText() == 'Max saved messages' and db.guildSettings.scrollbackLimit == nil)
+        local errorText
+        for _, part in ipairs(panel.parts) do
+            if part.points.LEFT and part.points.LEFT[1] == limit then errorText = part end
+        end
+        local r, g, b = errorText:GetTextColor()
+        assert(r == 1 and g < .5 and b < .5 and errorText:GetText() == '', 'only invalid entries show a red error')
+        for _, invalid in ipairs({{'501', 'Must be 500 or less'}, {'0', 'Must be at least 1'},
+                {'', 'Must be a whole number'}, {'oops', 'Must be a whole number'}, {'2.5', 'Must be a whole number'}}) do
+            typeLimit(invalid[1])
+            assert(errorText:GetText() == invalid[2], 'show the error before submitting')
+            limit:fire('OnEnterPressed')
+            assert(errorText:GetText() == invalid[2] and limit:GetText() == invalid[1] and db.global.scrollbackLimit == 50,
+                'an invalid edit must not change the active limit or erase the error')
+        end
+        limit:fire('OnEscapePressed')
+        assert(limit:GetText() == '50' and errorText:GetText() == '')
+        typeLimit('500')
+        assert(errorText:GetText() == '' and db.global.scrollbackLimit == 50, 'typing alone must not save or prune history')
+        limit:fire('OnEnterPressed')
+        assert(db.global.scrollbackLimit == 500 and historyFor('CHAT_MSG_GUILD').maxLines == 999
+            and historyFor('CHAT_MSG_SAY').maxLines == 120, 'valid changes resize only windows with saving enabled')
+        typeLimit('1'):ClearFocus()
+        assert(db.global.scrollbackLimit == 1, 'the lower boundary is valid and commits on focus loss')
+        setLimit(50)
     end
     local guildText = 'A-guild-1 |cff0070dd|Hitem:117|h[Tough Jerky]|h|r available'
     emit('CHAT_MSG_GUILD', guildText, 'Guild Mage-Realm', nil, 'Player-1-ABCD', 17)
@@ -1393,9 +1447,9 @@ do
     local localEnabled = settings('Local')
     localEnabled:SetChecked(true); localEnabled:fire('OnClick')
     emit('CHAT_MSG_SAY', 'A-local-enabled', 'Sender')
-    setLimit('Whispers', 2)
-    setLimit('Whispers', 0)
-    assert(db.whisperSettings.scrollbackLimit == 2)
+    setLimit(2)
+    setLimit(0)
+    assert(db.global.scrollbackLimit == 2)
     advance(1)
     assert(saved.settings.chats['Player-A/localChat'][1].text == 'A-local-enabled')
     for _, name in ipairs({'john', 'jane'}) do
@@ -1411,6 +1465,10 @@ do
     local watched = guildEntries[1]
     guildEntries[1] = setmetatable({}, { __index = function(_, key) reads = reads + 1; return watched[key] end })
     initialize(db)
+    local _, reloadedLimit = settings('StackChat')
+    assert(reloadedLimit:GetText() == '2', 'the global limit survives reload and prefills the field')
+    setLimit(50)
+    advance(1) -- Let the limit change write before testing the next batch.
     assert(not conversation('John') and reads == 0, 'hidden histories must not be formatted on startup')
     local guildHistory, guildWindow = historyFor('CHAT_MSG_GUILD')
     local partyHistory, partyWindow = historyFor('CHAT_MSG_PARTY')
@@ -1453,7 +1511,7 @@ do
     saved.guildSettings.chats['guild-one'][1] = watched
 
     -- Reload the first character and open Guild before the club identity is available.
-    db.guildSettings.showLastNames = true
+    db.global.showLastNames = true
     nativeGuildColor = nil -- Simulate a reload where neither colour source is ready yet.
     character, today, guildID = 'Player-A', '261208', nil
     initialize(db)
@@ -1490,8 +1548,8 @@ do
     emit('CHAT_MSG_WHISPER', 'A-John-new', 'John')
     johnHistory, _, johnButton = conversation('John')
     click(johnButton)
-    contains(johnHistory, 'To |Hplayer:John|h[|cff3fc7ebJohn|r]|h John-second', '--- 8 décembre 2026', 'A-John-new')
-    assert(hasColor(johnHistory, 1, 1, .4, 1))
+    contains(johnHistory, 'John-first', 'To |Hplayer:John|h[|cff3fc7ebJohn|r]|h John-second', '--- 8 décembre 2026', 'A-John-new')
+    assert(hasColor(johnHistory, 2, 1, .4, 1))
     emit('CHAT_MSG_BN_WHISPER', 'A-BNet-new', 'New Display Friend', 42)
     local bnHistory, _, bnButton = conversation('Display Friend')
     assert(not conversation('New Display Friend'), 'a different event account ID must reuse the restored chat')
@@ -1512,10 +1570,17 @@ do
     guildID = 'guild-two'; emit('PLAYER_GUILD_UPDATE')
     contains(guildHistory, 'Other guild')
 
+    -- The same limit applies to Guild, Whispers, and saved scopes without an active window.
+    local source = saved.guildSettings.chats['guild-one']
+    local inactive = { limit = 50, chats = { history = {source[1], source[2], source[3]} } }
+    saved['inactive-pin/settings'] = inactive
+    setLimit(2)
     for i = 1, 5 do emit('CHAT_MSG_WHISPER', 'burst ' .. i, 'John') end
     advance(1)
     local latest = saved.whisperSettings.chats['Player-A/player:john']
     assert(#latest == 2 and latest[1].text == 'burst 4' and latest[2].text == 'burst 5')
+    assert(saved.guildSettings.limit == 2 and #saved.guildSettings.chats['guild-one'] == 2)
+    assert(inactive.limit == 2 and #inactive.chats.history == 2 and inactive.chats.history[1] == source[2])
     local whisperEnabled = settings('Whispers')
     whisperEnabled:SetChecked(false); whisperEnabled:fire('OnClick')
     emit('CHAT_MSG_WHISPER', 'disabled', 'John')
@@ -2505,14 +2570,24 @@ do
         for _, callback in ipairs(callbacks) do callback() end
     end
 
-    local joined = { 1, 'General - Valley', false, 4, 'Raid Friends', false, 6, 'Find Group - Valley', false, 9, 'Community:43:99', false }
+    local joined = { 1, 'General - Valley', false, 4, 'Raid Friends', false, 6, 'Find Group - Valley', false,
+        9, 'Community:43:99', false, 11, 'Trade - City', false, 8, 'Trade (Local) - Valley', false, 12, 'Services', false }
+    local defenseSlot, worldSlot = 14, 15
     GetChannelList = function() return unpack(joined) end
     local oldShortcut = C_ChatInfo.GetChannelShortcutForChannelID
-    C_ChatInfo.GetChannelShortcutForChannelID = function(id) if id == 2 then return 'Trade' end end
+    C_ChatInfo.GetChannelShortcutForChannelID = function(id)
+        local shortcuts = { [1] = 'General', [2] = 'Trade', [42] = 'Services', [77] = 'TradeLocal' }
+        return shortcuts[id]
+    end
     C_ChatInfo.GetChannelInfoFromIdentifier = function(identifier)
         local slot = tonumber(identifier)
         if slot == 1 then return { zoneChannelID = 1 } end
         if slot == 6 then return { zoneChannelID = 26 } end
+        if slot == 8 then return { zoneChannelID = 77 } end -- Fixture ID; resolved by shortcut, not hardcoded by StackChat.
+        if slot == 11 then return { zoneChannelID = 2 } end
+        if slot == 12 then return { zoneChannelID = 42 } end
+        if slot == defenseSlot then return { zoneChannelID = 22 } end
+        if slot == worldSlot then return { zoneChannelID = 23 } end
         return { zoneChannelID = 0 }
     end
     local requested
@@ -2521,7 +2596,12 @@ do
         if name == 'Community:43:99' then return 'My Community - Raids' end
     end }
 
-    local config = { global = { hideStockChat = false }, officerSettings = { saveScrollback = true } }
+    local config = { global = { hideStockChat = false }, officerSettings = { saveScrollback = true },
+        tradeSettings = { saveScrollback = true }, channelPins = {
+            ['zone:42'] = { enabled = true, title = 'Services' },
+            ['name:tradelocal'] = { enabled = true, title = 'TradeLocal' },
+            ['zone:22'] = { enabled = true, title = 'LocalDefense' },
+        } }
     initialize(config)
     local function emit(event, ...)
         for _, f in ipairs(frames) do if f.events[event] then f:fire('OnEvent', event, ...) end end
@@ -2543,15 +2623,20 @@ do
         end
         error('missing settings panel: ' .. title)
     end
-    local function toggle(title, label, value)
-        for _, part in ipairs(settingsPanel(title).parts) do
-            if part:GetText() == label then
-                local button = part.points.LEFT[1]
-                button:SetChecked(value); button:fire('OnClick')
-                return
-            end
+    local function filterLabels(title)
+        local panel = settingsPanel(title)
+        local scroll = child(panel, 'ScrollFrame')
+        return scroll and scroll.scrollChild.parts or panel.parts
+    end
+    local function checkbox(title, label)
+        for _, part in ipairs(filterLabels(title)) do
+            if part:GetText() == label then return part.points.LEFT[1] end
         end
-        error('missing option: ' .. label)
+        error('missing ' .. title .. ' option: ' .. label)
+    end
+    local function toggle(title, label, value)
+        local button = checkbox(title, label)
+        button:SetChecked(value); button:fire('OnClick')
     end
     local function restore(title)
         for _, f in ipairs(frames) do
@@ -2613,7 +2698,7 @@ do
     emit('CHAT_MSG_MONSTER_PARTY', 'NPC party line', 'NPC')
     emit('CHAT_MSG_MONSTER_WHISPER', 'NPC private line', 'NPC')
     assert(includes(localHistory, 'NPC party line') and includes(localHistory, 'NPC private line') and #partyHistory.messages == 0)
-    toggle('Local', 'Show NPC dialogue', false)
+    toggle('Local', 'Show NPC speech', false)
     toggle('Local', 'Show built-in text emotes', false)
     emit('CHAT_MSG_MONSTER_SAY', 'hidden speech', 'NPC')
     emit('CHAT_MSG_TEXT_EMOTE', 'Someone waves.', 'Someone')
@@ -2685,6 +2770,57 @@ do
     local whisperSaved = config.scrollback.whisperSettings.chats['Player-Chats/player:known-realm']
     assert(#whisperSaved == 1 and whisperSaved[1].text == 'Hello')
 
+    do
+        local _, tradeHistory = chat('Trade')
+        local checks = {}
+        for _, part in ipairs(filterLabels('Trade')) do
+            if part.points.LEFT then checks[part:GetText()] = part.points.LEFT[1] end
+        end
+        for _, label in ipairs({'Show Trade', 'Show TradeLocal', 'Show Services'}) do
+            assert(checks[label]:GetChecked(), label .. ' should default on')
+        end
+        assert(not chat('Services') and not chat('TradeLocal'), 'old pins must not duplicate the new feeds')
+        local pinDropdown = child(settingsPanel('Pinned channels'), 'DropdownButton')
+        pinDropdown:SetMenuOpen(true)
+        local labels = menuLabels(menu)
+        assert(not labels:find('Trade', 1, true) and not labels:find('Services', 1, true),
+            'Trade feeds belong in Trade settings, not in the pins menu')
+        pinDropdown:CloseMenu()
+
+        local tradeFeeds = {
+            { label = 'Show Trade', key = 'trade', zone = 2, slot = 11, name = 'Trade - City', text = 'trade goods' },
+            { label = 'Show TradeLocal', key = 'tradeLocal', zone = 77, slot = 8, name = 'Localized Area Name', text = 'local goods' },
+            { label = 'Show Services', key = 'services', zone = 42, slot = 12, name = 'Localized Services', text = 'service offer' },
+        }
+        local function feed(source, text)
+            local display = source.slot .. '. ' .. source.name
+            emit('CHAT_MSG_CHANNEL', text, 'Friend', nil, display, nil, nil, source.zone, source.slot, source.name)
+        end
+        for _, source in ipairs(tradeFeeds) do feed(source, source.text) end
+        feed({slot = 8, zone = 0, name = 'Trade (Local) - Valley'}, 'local by name')
+        feed({slot = 12, zone = 0, name = 'Unrelated'}, 'wrong channel in same slot')
+        assert(includes(tradeHistory, 'local by name') and not includes(tradeHistory, 'wrong channel in same slot'))
+        for _, source in ipairs(tradeFeeds) do
+            assert(includes(tradeHistory, source.text))
+            toggle('Trade', source.label, false)
+            feed(source, 'blocked ' .. source.key)
+            assert(config.tradeSettings[source.key] == false and not includes(tradeHistory, source.text))
+            for _, other in ipairs(tradeFeeds) do
+                if other ~= source then assert(includes(tradeHistory, other.text)) end
+            end
+            toggle('Trade', source.label, true)
+            assert(includes(tradeHistory, source.text) and not includes(tradeHistory, 'blocked ' .. source.key))
+        end
+        advance()
+        local saved = config.scrollback.tradeSettings.chats['Player-Chats/tradeChat']
+        assert(#saved == 4 and saved[2].channelFilter == 'tradeLocal' and saved[3].channelFilter == 'services')
+        toggle('Trade', 'Show channel join notices', true)
+        emit('CHAT_MSG_CHANNEL_JOIN', '', 'Service One', nil, '12. Services', nil, nil, 42, 12, 'Services')
+        assert(includes(tradeHistory, 'Service One joined Services'))
+        toggle('Trade', 'Show Services', false)
+        emit('CHAT_MSG_CHANNEL_JOIN', '', 'Service Two', nil, '12. Services', nil, nil, 42, 12, 'Services')
+        assert(not includes(tradeHistory, 'Service Two joined Services'))
+    end
     local function pin(label)
         local dropdown = child(settingsPanel('Pinned channels'), 'DropdownButton')
         dropdown:SetMenuOpen(true)
@@ -2702,7 +2838,7 @@ do
     assert(includes(pinHistory, 'custom') and includes(zoneHistory, 'group recruitment') and includes(communityHistory, 'community line'))
     emit('CHAT_MSG_CHANNEL_JOIN', '', 'Another', nil, '4. Raid Friends', nil,nil,0,4,'Raid Friends')
     assert(not includes(pinHistory, 'Another joined'))
-    toggle('Raid Friends', 'Show routine channel notices', true)
+    toggle('Raid Friends', 'Show channel join notices', true)
     emit('CHAT_MSG_CHANNEL_JOIN', '', 'Another', nil, '4. Raid Friends', nil,nil,0,4,'Raid Friends')
     assert(includes(pinHistory, 'Another joined'))
     emit('CHAT_MSG_CHANNEL_LIST', 'unrequested roster', '', nil, '4. Raid Friends', nil,nil,0,4,'Raid Friends')
@@ -2733,8 +2869,166 @@ do
     pin('Unpin Raid Friends'); assert(not pinned:IsVisible())
     initialize(config)
     assert(not chat('Raid Friends') and chat('My Community - Raids') and chat('Find Group - Valley'))
+    local tradeToast
+    for _, f in ipairs(frames) do
+        if f.scripts.OnUpdate and f.hyperlinks then tradeToast = f end
+    end
+    emit('CHAT_MSG_CHANNEL', 'blocked toast', 'Friend', nil, '12. Services', nil, nil, 42, 12, 'Services')
+    assert(not tradeToast:IsShown(), 'a disabled feed must not generate a Shared notification')
+    emit('CHAT_MSG_CHANNEL', 'local toast', 'Friend', nil, '8. TradeLocal', nil, nil, 77, 8, 'TradeLocal')
+    assert(tradeToast:IsShown() and tradeToast.parts[2]:GetText() == 'Trade'
+        and tradeToast.parts[1]:GetText():find('local toast', 1, true), 'TradeLocal should notify through the Trade window')
+    restore('Trade')
+    local _, restoredTrade = chat('Trade')
+    assert(includes(restoredTrade, 'trade goods') and includes(restoredTrade, 'local goods') and not includes(restoredTrade, 'service offer'))
+    toggle('Trade', 'Show Services', true)
+    assert(includes(restoredTrade, 'service offer'), 'saved entries must keep their feed identity across reloads')
     assert(not chat('HardcoreDeaths'))
 
+    do
+        local defense, defenseHistory, defenseButton = chat('Defense')
+        assert(defense and not defense:IsVisible() and not chat('LocalDefense'), 'Defense should not duplicate an old pin')
+        assert(checkbox('Defense', 'Show LocalDefense'):GetChecked())
+        for _, part in ipairs(filterLabels('Defense')) do
+            assert(not part:GetText():find('WorldDefense', 1, true), 'do not expose future channels in Defense settings')
+        end
+        local defenseIndex = #joined + 1
+        joined[defenseIndex], joined[defenseIndex + 1], joined[defenseIndex + 2] = defenseSlot, 'Localized Defense - Valley', false
+        joined[defenseIndex + 3], joined[defenseIndex + 4], joined[defenseIndex + 5] = worldSlot, 'WorldDefense', false
+        emit('CHANNEL_UI_UPDATE')
+        local function defenseLine(text, zone, slot, name)
+            emit('CHAT_MSG_CHANNEL', text, 'Guard', nil, slot .. '. ' .. name, nil, nil, zone, slot, name)
+        end
+        defenseLine('local warning', 22, defenseSlot, 'Localized Defense')
+        defenseLine('other feed at same slot', 0, defenseSlot, 'LocalDefense')
+        defenseLine('world warning', 23, worldSlot, 'WorldDefense')
+        assert(includes(defenseHistory, 'local warning') and not includes(defenseHistory, 'other feed')
+            and not includes(defenseHistory, 'world warning'))
+        toggle('Defense', 'Show LocalDefense', false)
+        defenseLine('hidden warning', 22, defenseSlot, 'Localized Defense')
+        assert(not includes(defenseHistory, 'local warning'))
+        toggle('Defense', 'Show LocalDefense', true)
+        assert(includes(defenseHistory, 'local warning') and not includes(defenseHistory, 'hidden warning'))
+
+        local pinDropdown = child(settingsPanel('Pinned channels'), 'DropdownButton')
+        pinDropdown:SetMenuOpen(true)
+        local labels = menuLabels(menu)
+        assert(not labels:find('LocalDefense', 1, true) and not labels:find('Localized Defense', 1, true))
+        assert(labels:find('Pin WorldDefense', 1, true), 'WorldDefense is still handled like any other optional joined channel')
+        pinDropdown:CloseMenu()
+
+        restore('Defense')
+        defenseSlot = 17
+        joined[defenseIndex] = defenseSlot
+        emit('CHANNEL_UI_UPDATE')
+        contextAction(defenseButton, 'List members'); assert(requested == defenseSlot)
+        emit('CHAT_MSG_CHANNEL_LIST', 'defense roster', '', nil, '17. LocalDefense', nil, nil, 22, defenseSlot, 'LocalDefense')
+        assert(includes(defenseHistory, 'defense roster'))
+        local defenseInput = child(defense.parent, 'EditBox')
+        for _, f in ipairs(frames) do if f.name == 'StackChatOpenChatButton' then f:fire('OnClick', 'LeftButton') end end
+        for _ = 1, 24 do
+            if defenseInput:HasFocus() then break end
+            for _, f in ipairs(frames) do
+                if f.kind == 'EditBox' and f:HasFocus() then f:fire('OnTabPressed'); break end
+            end
+        end
+        assert(defenseInput:HasFocus())
+        defenseInput:SetText('defend here'); defenseInput:fire('OnEnterPressed')
+        assert(sent[#sent][2] == 'CHANNEL' and sent[#sent][4] == defenseSlot)
+        for index = defenseIndex, defenseIndex + 5 do joined[index] = nil end
+        emit('CHANNEL_UI_UPDATE')
+        assert(not defense:IsVisible() and not defenseButton:IsVisible(), 'Defense should hide after leaving LocalDefense')
+    end
+
+    local systemFilterList = child(settingsPanel('System Messages'), 'ScrollFrame')
+    systemFilterList:SetSize(420, 210)
+    assert(systemFilterList.scrollChild:GetWidth() == 420 and systemFilterList.scrollChild:GetHeight() > 210,
+        'oversized filter lists need a scroll child sized to the available width')
+
+    -- Each direct feed must independently stop new lines and hide/restore its existing history.
+    homeRaid, instanceGroup, inBG = true, true, true
+    emit('GROUP_ROSTER_UPDATE'); emit('ZONE_CHANGED_NEW_AREA')
+    local function checkFeed(title, label, event, ...)
+        local _, history = chat(title)
+        local line, blocked = 'sample ' .. event, 'blocked ' .. event
+        toggle(title, label, true)
+        emit(event, line, ...)
+        assert(includes(history, line), title .. ' did not route ' .. event)
+        toggle(title, label, false)
+        emit(event, blocked, ...)
+        assert(not includes(history, line), label .. ' did not hide history')
+        toggle(title, label, true)
+        assert(includes(history, line) and not includes(history, blocked), label .. ' did not independently filter new lines')
+    end
+    local mixed = {
+        Local = { {'Show Say', 'SAY'}, {'Show Yell', 'YELL'}, {'Show custom emotes', 'EMOTE'}, {'Show built-in text emotes', 'TEXT_EMOTE'},
+            {'Show NPC speech', 'MONSTER_SAY'}, {'Show NPC yells', 'MONSTER_YELL'}, {'Show NPC emotes', 'MONSTER_EMOTE'},
+            {'Show NPC whispers', 'MONSTER_WHISPER'}, {'Show NPC party dialogue', 'MONSTER_PARTY'} },
+        Guild = { {'Show guild chat', 'GUILD'}, {'Show linked Discord messages', 'GUILD_DISCORD'},
+            {'Show guild achievements', 'GUILD_ACHIEVEMENT'}, {'Show guild loot announcements', 'GUILD_ITEM_LOOTED'} },
+        Party = { {'Show party chat', 'PARTY'}, {'Show party leader messages', 'PARTY_LEADER'} },
+        Raid = { {'Show raid chat', 'RAID'}, {'Show raid leader messages', 'RAID_LEADER'}, {'Show raid warnings', 'RAID_WARNING'} },
+        Instance = { {'Show instance chat', 'INSTANCE_CHAT'}, {'Show instance leader messages', 'INSTANCE_CHAT_LEADER'} },
+        Loot = { {'Show item loot', 'LOOT'}, {'Show money', 'MONEY'}, {'Show currency', 'CURRENCY'} },
+        ['System Messages'] = { {'Show system messages', 'SYSTEM'}, {'Show Battle.net system messages', 'BN'},
+            {'Show Battle.net social alerts', 'BN_INLINE_TOAST_ALERT'}, {'Show Battle.net broadcasts', 'BN_INLINE_TOAST_BROADCAST'},
+            {'Show your Battle.net broadcast confirmations', 'BN_INLINE_TOAST_BROADCAST_INFORM'},
+            {'Show Battle.net conversation notices', 'BN_INLINE_TOAST_CONVERSATION'} },
+        Encounter = { {'Show boss emotes', 'RAID_BOSS_EMOTE'}, {'Show boss whispers', 'RAID_BOSS_WHISPER'} },
+        ['Battleground Updates'] = { {'Show neutral updates', 'BG_SYSTEM_NEUTRAL'}, {'Show Alliance updates', 'BG_SYSTEM_ALLIANCE'},
+            {'Show Horde updates', 'BG_SYSTEM_HORDE'} },
+        Progression = { {'Show achievements', 'ACHIEVEMENT'}, {'Show collected appearances', 'COLLECTED_APPEARANCE'},
+            {'Show skill changes', 'SKILL'}, {'Show profession messages', 'TRADESKILLS'}, {'Show experience gains', 'COMBAT_XP_GAIN'},
+            {'Show honor gains', 'COMBAT_HONOR_GAIN'}, {'Show reputation changes', 'COMBAT_FACTION_CHANGE'} },
+    }
+    for title, feeds in pairs(mixed) do
+        for _, feed in ipairs(feeds) do checkFeed(title, feed[1], 'CHAT_MSG_' .. feed[2], 'Tester') end
+    end
+    checkFeed('Guild', 'Show guild message of the day', 'GUILD_MOTD')
+    checkFeed('General', 'Show General', 'CHAT_MSG_CHANNEL', 'Tester', nil, '1. General', nil, nil, 1, 1, 'General')
+    checkFeed('Find Group - Valley', 'Show channel messages', 'CHAT_MSG_CHANNEL', 'Tester', nil, '6. Find Group', nil, nil, 26, 6, 'Find Group')
+
+    local _, groupHistory = chat('Find Group - Valley')
+    local _, systemHistory = chat('System Messages')
+    toggle('Find Group - Valley', 'Show channel leave notices', true)
+    emit('CHAT_MSG_CHANNEL_JOIN', '', 'Join Tester', nil, '6. Find Group', nil, nil, 26, 6, 'Find Group')
+    emit('CHAT_MSG_CHANNEL_LEAVE', '', 'Leave Tester', nil, '6. Find Group', nil, nil, 26, 6, 'Find Group')
+    assert(not includes(groupHistory, 'Join Tester joined') and includes(groupHistory, 'Leave Tester left'))
+    toggle('Find Group - Valley', 'Show blocked-message notices', false)
+    emit('CHAT_MSG_FILTERED', 'sensitive content', '', nil, '6. Find Group', nil, nil, 26, 6, 'Find Group')
+    assert(not includes(groupHistory, 'blocked by a filter') and not includes(systemHistory, 'blocked by a filter'),
+        'disabled notices for a known chat must not fall through to System Messages')
+    emit('CHAT_MSG_FILTERED', 'unattributed content', '')
+    assert(includes(systemHistory, 'blocked by a filter'))
+    toggle('System Messages', 'Show blocked-message notices', false)
+    assert(not includes(systemHistory, 'blocked by a filter'))
+
+    local characterLabel = 'Show incoming character whispers'
+    toggle('Whispers', characterLabel, false)
+    emit('CHAT_MSG_WHISPER', 'hidden incoming', 'Filtered-Realm')
+    assert(not chat('Filtered-Realm'), 'a disabled whisper must not open a conversation')
+    emit('CHAT_MSG_WHISPER_INFORM', 'shown outgoing', 'Filtered-Realm')
+    local _, filteredHistory = chat('Filtered-Realm')
+    assert(includes(filteredHistory, 'shown outgoing'))
+    toggle('Whispers', 'Show away replies', false)
+    emit('CHAT_MSG_AFK', 'hidden away', 'Filtered-Realm')
+    emit('CHAT_MSG_DND', 'shown busy', 'Filtered-Realm')
+    assert(not includes(filteredHistory, 'hidden away') and includes(filteredHistory, 'shown busy'))
+    toggle('Whispers', 'Show outgoing character whispers', false)
+    assert(not includes(filteredHistory, 'shown outgoing') and includes(filteredHistory, 'shown busy'))
+
+    local legacy = { global = { hideStockChat = false, separateWhispers = false }, settings = { npcDialogue = false, npcSay = true },
+        progressionSettings = { professions = false }, generalSettings = { channelNotices = true, channelLeaves = false },
+        systemSettings = { battleNetBroadcasts = true } }
+    initialize(legacy)
+    assert(checkbox('Local', 'Show NPC speech'):GetChecked() and not checkbox('Local', 'Show NPC yells'):GetChecked())
+    assert(not checkbox('Progression', 'Show skill changes'):GetChecked() and not checkbox('Progression', 'Show profession messages'):GetChecked())
+    assert(checkbox('System Messages', 'Show your Battle.net broadcast confirmations'):GetChecked())
+    assert(checkbox('General', 'Show channel join notices'):GetChecked() and not checkbox('General', 'Show channel leave notices'):GetChecked())
+    checkFeed('Whispers', characterLabel, 'CHAT_MSG_WHISPER', 'Tester-Realm')
+    checkFeed('Whispers', 'Show outgoing character whispers', 'CHAT_MSG_WHISPER_INFORM', 'Tester-Realm')
+    checkFeed('Whispers', 'Show incoming Battle.net whispers', 'CHAT_MSG_BN_WHISPER', 'Friend', nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,42)
+    checkFeed('Whispers', 'Show outgoing Battle.net whispers', 'CHAT_MSG_BN_WHISPER_INFORM', 'Friend', nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,42)
     IsInGroup, IsInRaid, IsInInstance, C_GuildInfo = oldGroup, oldRaid, oldInstance, oldGuild
     C_VoiceChat, GetCVarBool, C_Club, UnitGUID, C_Timer, C_BattleNet = oldVoice, oldCvar, oldClub, oldGuid, oldTimer, oldBN
     GetChannelList, C_ChatInfo.GetChannelInfoFromIdentifier, ListChannelByName, ChatFrameUtil = oldJoined, oldChannelInfo, oldList, oldUtil
@@ -2742,4 +3036,4 @@ do
     LE_PARTY_CATEGORY_INSTANCE = nil
 end
 
-print('PASS: existing chat and scrollback behavior, group chats, private Officer, NPC filters, quiet notices, minimized feeds, and channel pins')
+print('PASS: chat and scrollback behavior, per-type filters, quiet notices, minimized feeds, and channel pins')

@@ -1,5 +1,6 @@
 local _, addon = ...
 
+addon.DEFAULT_WINDOW_SECONDS = 10
 local VISIBILITY_TIMEOUTS = {
     { "2s", 2 }, { "5s", 5 }, { "10s", 10 }, { "30s", 30 }, { "1m", 60 }, { "2m", 120 },
 }
@@ -29,9 +30,10 @@ local function addDropdown(panel, anchor, label, choices, get, set, x, y)
     return dropdown
 end
 
-local function addCheckButton(panel, anchor, text)
+local function addCheckButton(panel, anchor, text, compact)
     local button = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
-    button:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -12)
+    if compact then button:SetSize(24, 24) end
+    button:SetPoint("TOPLEFT", anchor, anchor == panel and "TOPLEFT" or "BOTTOMLEFT", 0, compact and -4 or -12)
     local label = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
     label:SetPoint("LEFT", button, "RIGHT", 4, 0)
     label:SetText(text)
@@ -96,7 +98,13 @@ function addon.RegisterGlobalSettings(addonName, options, controls, minSize, max
     separateWhispers:SetScript("OnClick", function(self)
         options.separateWhispers = not not self:GetChecked()
     end)
-    local font, refreshFont = addStepper(panel, separateWhispers, "Font size", function() return options.fontSize end,
+    local showLastNames = addCheckButton(panel, separateWhispers, "Show player last names")
+    showLastNames:SetChecked(options.showLastNames)
+    showLastNames:SetScript("OnClick", function(self)
+        options.showLastNames = not not self:GetChecked()
+        controls.refreshHistories()
+    end)
+    local font, refreshFont = addStepper(panel, showLastNames, "Font size", function() return options.fontSize end,
         function(value)
             options.fontSize = value
             controls.applyFontSize()
@@ -111,15 +119,56 @@ function addon.RegisterGlobalSettings(addonName, options, controls, minSize, max
     local pin = addDropdown(panel, corner, "Stack pinning", {
         { "Top", "top" }, { "Bottom", "bottom" }, { "Middle", "middle" },
     }, controls.getPin, controls.setPin)
-    local timeout = addDropdown(panel, pin, "Default visibility timeout", VISIBILITY_TIMEOUTS,
-        function() return options.windowSeconds end,
-        function(value) options.windowSeconds = value end)
+    local limitLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    limitLabel:SetPoint("TOPLEFT", pin, "BOTTOMLEFT", 0, -16)
+    limitLabel:SetText("Max saved messages")
+    local limit = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
+    limit:SetPoint("LEFT", limitLabel, "RIGHT", 12, 0)
+    limit:SetSize(50, 24)
+    limit:SetAutoFocus(false)
+    local limitError = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    limitError:SetPoint("LEFT", limit, "RIGHT", 8, 0)
+    limitError:SetTextColor(1, 0.2, 0.2)
+    local function refreshLimit()
+        limit:SetText(tostring(options.scrollbackLimit))
+        limitError:SetText("")
+    end
+    local function validateLimit()
+        local value = tonumber(limit:GetText())
+        local message
+        if not value or value % 1 ~= 0 then
+            message = "Must be a whole number"
+        elseif value < 1 then
+            message = "Must be at least 1"
+        elseif value > addon.MAX_SCROLLBACK_LIMIT then
+            message = ("Must be %d or less"):format(addon.MAX_SCROLLBACK_LIMIT)
+        end
+        limitError:SetText(message or "")
+        if not message then return value end
+    end
+    limit:SetScript("OnTextChanged", validateLimit)
+    limit:SetScript("OnEditFocusLost", function()
+        local value = validateLimit()
+        if not value then return end
+        if value ~= options.scrollbackLimit then
+            options.scrollbackLimit = value
+            controls.applyScrollbackLimit()
+        end
+        refreshLimit()
+    end)
+    limit:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+    limit:SetScript("OnEscapePressed", function(self)
+        refreshLimit()
+        self:ClearFocus()
+    end)
+    refreshLimit()
     hideStockChat:SetChecked(options.hideStockChat)
     panel:SetScript("OnShow", function()
         hideStockChat:SetChecked(options.hideStockChat)
         separateWhispers:SetChecked(options.separateWhispers)
+        showLastNames:SetChecked(options.showLastNames)
         refreshFont()
-        timeout:SignalUpdate()
+        refreshLimit()
     end)
 
     local category = Settings.RegisterCanvasLayoutCategory(panel, addonName)
@@ -139,84 +188,51 @@ function addon.RegisterChannelPinSettings(category, buildMenu)
     dropdown:SetupMenu(buildMenu)
     Settings.RegisterCanvasLayoutSubcategory(category, panel, "Pinned channels")
 end
-function addon.RegisterSettings(parentCategory, channelTitle, options, global, controls, channel)
+function addon.RegisterSettings(parentCategory, channelTitle, options, controls, channel)
     channel = channel or {}
     local panel, title = createPanel(channelTitle)
-    local showLastNames = addCheckButton(panel, title, "Show player last names")
-    showLastNames:SetScript("OnClick", function(self)
-        options.showLastNames = not not self:GetChecked()
-        controls.refreshNames()
-    end)
-    local hiddenMode = addDropdown(panel, showLastNames, "New messages while this chat is hidden", {
+    local hiddenMode = addDropdown(panel, title, "New messages while this chat is hidden", {
         { "Notification", "notification" }, { "Window", "window" }, { "None", "none" },
     }, function() return options.hiddenMessageMode end, controls.setHiddenMessageMode)
-    local override = addCheckButton(panel, hiddenMode, "Override default visibility timeout")
-    local timeout = addDropdown(panel, override, "Visibility timeout", VISIBILITY_TIMEOUTS,
-        function() return addon.GetVisibilityTimeout(global, options) end,
+    local timeout = addDropdown(panel, hiddenMode, "Visibility timeout", VISIBILITY_TIMEOUTS,
+        function() return options.windowSeconds end,
         function(value) options.windowSeconds = value end)
-    local function refreshDuration()
-        timeout:SetEnabled(options.overrideWindowSeconds)
-        timeout:SignalUpdate()
+    local persist = addCheckButton(panel, timeout, "Save scrollback between sessions")
+    local body, anchor, filters = panel, persist, {}
+    if channel.filters and #channel.filters > 7 then
+        -- The Blizzard canvas itself does not scroll. Keep the chat controls above the filter list.
+        local scroll = CreateFrame("ScrollFrame", nil, panel, "UIPanelScrollFrameTemplate")
+        scroll:SetPoint("TOPLEFT", persist, "BOTTOMLEFT", 0, -4)
+        scroll:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -32, 16)
+        body = CreateFrame("Frame", nil, scroll)
+        body:SetSize(1, #channel.filters * 28 + 4)
+        scroll:SetScrollChild(body)
+        scroll:HookScript("OnSizeChanged", function(_, width) body:SetWidth(math.max(1, width)) end)
+        anchor = body
     end
-    override:SetScript("OnClick", function(self)
-        options.overrideWindowSeconds = not not self:GetChecked()
-        if options.overrideWindowSeconds and not options.windowSeconds then
-            options.windowSeconds = global.windowSeconds
-        end
-        refreshDuration()
-    end)
-    local anchor, filters = timeout, {}
     for _, filter in ipairs(channel.filters or {}) do
         local key, label = filter[1], filter[2]
-        local button = addCheckButton(panel, anchor, label)
+        local button = addCheckButton(body, anchor, label, true)
         filters[key], anchor = button, button
         button:SetScript("OnClick", function(self)
             options[key] = not not self:GetChecked()
             if controls.refreshFilters then controls.refreshFilters() end
         end)
     end
-    local persist = addCheckButton(panel, anchor, "Save scrollback between sessions")
-    local limitLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    limitLabel:SetPoint("TOPLEFT", persist, "BOTTOMLEFT", 0, -16)
-    limitLabel:SetText(("Messages to save (1–%d)"):format(addon.MAX_SCROLLBACK_LIMIT))
-    local limit = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
-    limit:SetPoint("LEFT", limitLabel, "RIGHT", 12, 0)
-    limit:SetSize(50, 24)
-    limit:SetAutoFocus(false)
-    limit:SetNumeric(true)
-    limit:SetMaxLetters(3)
     local function refreshPersistence()
         for key, button in pairs(filters) do button:SetChecked(options[key]) end
         persist:SetChecked(options.saveScrollback)
         if channel.sessionOnly then persist:SetEnabled(false) end
-        limit:SetEnabled(options.saveScrollback)
-        limit:SetText(tostring(options.scrollbackLimit))
     end
     persist:SetScript("OnClick", function(self)
         options.saveScrollback = not not self:GetChecked()
         controls.refreshScrollback()
         refreshPersistence()
     end)
-    limit:SetScript("OnEditFocusLost", function(self)
-        local value = tonumber(self:GetText())
-        if value and value % 1 == 0 and value >= 1 and value <= addon.MAX_SCROLLBACK_LIMIT
-            and value ~= options.scrollbackLimit then
-            options.scrollbackLimit = value
-            controls.refreshScrollback()
-        end
-        self:SetText(tostring(options.scrollbackLimit))
-    end)
-    limit:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
-    limit:SetScript("OnEscapePressed", function(self)
-        self:SetText(tostring(options.scrollbackLimit))
-        self:ClearFocus()
-    end)
     local function refresh()
         refreshPersistence()
-        showLastNames:SetChecked(options.showLastNames)
-        override:SetChecked(options.overrideWindowSeconds)
         hiddenMode:SignalUpdate()
-        refreshDuration()
+        timeout:SignalUpdate()
     end
     panel:SetScript("OnShow", refresh)
     refresh()

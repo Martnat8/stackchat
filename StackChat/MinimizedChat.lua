@@ -2,6 +2,7 @@ local _, addon = ...
 
 local INPUT_GAP, INPUT_LABEL_WIDTH = 6, 96
 local FADE_IN_SECONDS, FADE_OUT_SECONDS = 0.3, 2
+local TOAST_TIMEOUT = addon.DEFAULT_WINDOW_SECONDS
 local TITLE_GAP, TOAST_TITLE_GAP, TOAST_HEADER_GAP = 5, 4, 2
 local CHAT_BACKGROUND_ALPHA = 0.20
 
@@ -303,7 +304,7 @@ function addon.CreateMinimizedChat(stack, global, padding, formatDate)
     local function recordArrival(now)
         if lastArrival then
             local gap = now - lastArrival
-            if gap >= global.windowSeconds then
+            if gap >= TOAST_TIMEOUT then
                 -- A quiet period starts a fresh estimate instead of skewing the next burst.
                 recentGap, olderGap, arrivalInterval = nil, nil, nil
             else
@@ -355,8 +356,7 @@ function addon.CreateMinimizedChat(stack, global, padding, formatDate)
         local now = GetTime()
         local opacity = math.min(1, (now - fadeInAt) / FADE_IN_SECONDS)
         if not fadeStart then
-            local timeout = global.windowSeconds
-            local deadline = shownAt + math.min(timeout, arrivalInterval or timeout)
+            local deadline = shownAt + math.min(TOAST_TIMEOUT, arrivalInterval or TOAST_TIMEOUT)
             if now < deadline or first <= last then
                 setOpacity(opacity)
             end

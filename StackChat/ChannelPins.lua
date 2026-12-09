@@ -12,8 +12,39 @@ local function slotOf(value)
     if public(value) and type(value) == "number" and value > 0 then return value end
 end
 
+addon.TRADE_CHANNEL_ID = 2
+local SERVICES_CHANNEL_ID = 42
+addon.LOCAL_DEFENSE_CHANNEL_ID = 22
+local DEFENSE_FILTERS = { [addon.LOCAL_DEFENSE_CHANNEL_ID] = "localDefense" }
+local TRADE_FILTERS = { trade = "trade", tradelocal = "tradeLocal", ["trade (local)"] = "tradeLocal",
+    services = "services", ["trade (services)"] = "services" }
+
+local function tradeFilterForName(value)
+    local name = nameOf(value)
+    if name then return TRADE_FILTERS[name:gsub("^%d+%.%s+", ""):gsub("%s+%-%s+.*$", ""):lower()] end
+end
+
+function addon.GetTradeChannelFilter(zone, baseName, channelName)
+    if not public(zone) then return end
+    if zone == addon.TRADE_CHANNEL_ID then return "trade" end
+    if zone == SERVICES_CHANNEL_ID then return "services" end
+    -- Forever exposes Trade (Local) as TradeLocal. Resolve its shortcut without assuming a numbered slot.
+    local shortcut = C_ChatInfo.GetChannelShortcutForChannelID
+    return (slotOf(zone) and shortcut and tradeFilterForName(shortcut(zone)))
+        or tradeFilterForName(baseName) or tradeFilterForName(channelName)
+end
+
+function addon.GetDefenseChannelFilter(zone)
+    if slotOf(zone) then return DEFENSE_FILTERS[zone] end
+end
 local function zoneKey(id) return "zone:" .. id end
 local function namedKey(name) return "name:" .. name:lower() end
+
+local function tradeFilterForKey(key, name)
+    if key then
+        return addon.GetTradeChannelFilter(tonumber(key:match("^zone:(%d+)$")), key:match("^name:(.+)$"), name)
+    end
+end
 
 -- Slots are used only for the current send or roster request, never as saved pin identities.
 local function joinedChannels()
@@ -41,6 +72,11 @@ local function joinedChannels()
     return byKey
 end
 
+function addon.GetJoinedChannelSlot(zone)
+    local channel = joinedChannels()[zoneKey(zone)]
+    return channel and channel.slot or nil
+end
+
 local function eventKey(zone, baseName, channelName)
     if not public(zone) then return end
     local name = nameOf(baseName)
@@ -55,6 +91,25 @@ end
 
 local NOTICE_EVENTS = { "CHAT_MSG_CHANNEL_JOIN", "CHAT_MSG_CHANNEL_LEAVE", "CHAT_MSG_CHANNEL_LEAVE_PREVENTED",
     "CHAT_MSG_CHANNEL_LIST", "CHAT_MSG_CHANNEL_NOTICE", "CHAT_MSG_CHANNEL_NOTICE_USER" }
+
+function addon.WithChannelNoticeFilters(filters, mode)
+    if mode ~= "fallback" then
+        filters[#filters + 1] = { "channelJoins", "Show channel join notices", false, "CHANNEL_JOIN", "channelNotices" }
+        filters[#filters + 1] = { "channelLeaves", "Show channel leave notices", false, "CHANNEL_LEAVE", "channelNotices" }
+    end
+    filters[#filters + 1] = { "channelStatus", "Show channel status notices", true, "CHANNEL_NOTICE" }
+    filters[#filters + 1] = { "channelUser", "Show player-specific channel notices", true, "CHANNEL_NOTICE_USER" }
+    if mode ~= "fallback" then
+        filters[#filters + 1] = { "channelNotices", "Include routine channel status and player notices" }
+    end
+    filters[#filters + 1] = { "channelLeavePrevented", "Show channel leave errors", true, "CHANNEL_LEAVE_PREVENTED" }
+    if mode ~= "community" then
+        filters[#filters + 1] = { "channelRoster", "Show requested channel member lists", true, "CHANNEL_LIST" }
+    end
+    filters[#filters + 1] = { "filteredMessages", "Show blocked-message notices", true, "FILTERED" }
+    filters[#filters + 1] = { "restrictedMessages", "Show chat restriction notices", true, "RESTRICTED" }
+    return filters
+end
 local ERRORS = { WRONG_PASSWORD = true, NOT_MEMBER = true, NOT_MODERATOR = true, NOT_OWNER = true,
     BANNED = true, WRONG_FACTION = true, INVALID_NAME = true, THROTTLED = true, TRIAL_RESTRICTED = true,
     TOO_MANY_CHANNELS = true, NOT_IN_AREA = true, INVITE = true, INVITE_WRONG_FACTION = true }
@@ -70,10 +125,17 @@ end
 
 function addon.CreateChannelPins(saved, addChannel, windows, generalID, playerKey)
     local pins, requests = {}, {}
-    local function channelFor(key)
+    local function builtInChannel(key, name, tradeFilter)
         if key == zoneKey(generalID()) then return windows.generalChat end
-        if key == zoneKey(2) then return windows.tradeChat end
-        return pins[key]
+        local defenseFilter = key and addon.GetDefenseChannelFilter(tonumber(key:match("^zone:(%d+)$")))
+        if defenseFilter then return windows.defenseChat, defenseFilter end
+        tradeFilter = tradeFilter or tradeFilterForKey(key, name)
+        if tradeFilter then return windows.tradeChat, tradeFilter end
+    end
+
+    local function channelFor(key, name, tradeFilter)
+        local window, feed = builtInChannel(key, name, tradeFilter)
+        return window or pins[key], feed
     end
 
     local function requestList(key)
@@ -84,16 +146,21 @@ function addon.CreateChannelPins(saved, addChannel, windows, generalID, playerKe
     end
 
     local function ensurePin(key, record)
+        if builtInChannel(key, record.title) then return end
         if pins[key] then pins[key].refreshAvailability(); return end
         if record.enabled ~= true or not nameOf(record.title) then return end
         local function target()
-            if record.enabled then return joinedChannels()[key] end
+            if record.enabled then
+                local joined = joinedChannels()[key]
+                if joined and not builtInChannel(key, joined.name) then return joined end
+            end
         end
         local event = record.community and "CHAT_MSG_COMMUNITIES_CHANNEL" or "CHAT_MSG_CHANNEL"
         local dbKey = "pinnedChat/" .. key
         pins[key] = addChannel({ key = dbKey, settingsKey = dbKey .. "/settings", title = record.title, sendType = "CHANNEL",
             sessionOnly = true, clearOnLeave = true, defaultMinimized = true, events = { [event] = "CHANNEL" },
-            filters = not record.community and { { "channelNotices", "Show routine channel notices" } } or nil,
+            filters = addon.WithChannelNoticeFilters({ { "channel", "Show channel messages", true, "CHANNEL" } },
+                record.community and "community" or nil),
             isAvailable = function() return not not target() end, membershipEvents = { "CHANNEL_UI_UPDATE" },
             getTarget = function() local joined = target(); return joined and joined.slot end,
             listMembers = not record.community and ListChannelByName and function() requestList(key) end,
@@ -112,18 +179,22 @@ function addon.CreateChannelPins(saved, addChannel, windows, generalID, playerKe
     table.sort(keys)
     for _, key in ipairs(keys) do ensurePin(key, saved[key]) end
     windows.generalChat.setListMembers(ListChannelByName and function() requestList(zoneKey(generalID())) end)
-    windows.tradeChat.setListMembers(ListChannelByName and function() requestList(zoneKey(2)) end)
+    windows.tradeChat.setListMembers(ListChannelByName and function() requestList(zoneKey(addon.TRADE_CHANNEL_ID)) end)
+    windows.defenseChat.setListMembers(ListChannelByName and function() requestList(zoneKey(addon.LOCAL_DEFENSE_CHANNEL_ID)) end)
 
     local receiver = CreateFrame("Frame")
     for _, event in ipairs(NOTICE_EVENTS) do receiver:RegisterEvent(event) end
     receiver:SetScript("OnEvent", function(_, event, text, actor, _, channelName, other, _, zone, slot, baseName)
         local key = eventKey(zone, baseName, channelName)
-        local channel = channelFor(key)
+        local channel, feed = channelFor(key, nil, addon.GetTradeChannelFilter(zone, baseName, channelName))
         if event == "CHAT_MSG_CHANNEL_LEAVE_PREVENTED" then
             local name = nameOf(text)
             if not name then return end
             for id, joined in pairs(joinedChannels()) do
-                if joined and joined.name:lower() == name:lower() then channel = channelFor(id); break end
+                if joined and joined.name:lower() == name:lower() then
+                    channel, feed = channelFor(id, joined.name)
+                    break
+                end
             end
         end
         local displayName = nameOf(baseName) or nameOf(channelName) or "channel"
@@ -164,19 +235,21 @@ function addon.CreateChannelPins(saved, addChannel, windows, generalID, playerKe
             end
         end
         if not message then return end
-        if event == "CHAT_MSG_CHANNEL_LIST" or important or (channel and channel.showsChannelNotices()) then
-            if channel and channel.addNotice(message, nil, important) then return end
-            if important or event == "CHAT_MSG_CHANNEL_LIST" then windows.systemChat.addNotice(message, nil, true) end
-        end
+        local chatType = event:sub(10)
+        local routine = not important and (chatType == "CHANNEL_NOTICE" or chatType == "CHANNEL_NOTICE_USER")
+        if channel and channel.addNotice(message, chatType, important, feed, routine) then return end
+        if important or event == "CHAT_MSG_CHANNEL_LIST" then windows.systemChat.addNotice(message, chatType, true) end
     end)
 
     local function buildMenu(_, description)
         local joined, choices = joinedChannels(), {}
         for key, info in pairs(joined) do
-            if info and key ~= zoneKey(generalID()) and key ~= zoneKey(2) then choices[key] = info end
+            if info and not builtInChannel(key, info.name) then choices[key] = info end
         end
         for key, record in pairs(saved) do
-            if type(record) == "table" and record.enabled then choices[key] = choices[key] or record end
+            if type(record) == "table" and record.enabled and not builtInChannel(key, record.title) then
+                choices[key] = choices[key] or record
+            end
         end
         local sorted = {}
         for key, info in pairs(choices) do
@@ -206,6 +279,6 @@ function addon.CreateChannelPins(saved, addChannel, windows, generalID, playerKe
     return buildMenu, function(zone, slot, baseName, channelName)
         local key = eventKey(zone, baseName, channelName)
         local joined = key and joinedChannels()[key]
-        if joined and slotOf(slot) == joined.slot then return channelFor(key) end
+        if joined and slotOf(slot) == joined.slot then return channelFor(key, nil, addon.GetTradeChannelFilter(zone, baseName, channelName)) end
     end
 end

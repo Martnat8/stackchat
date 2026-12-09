@@ -24,7 +24,7 @@ To use one collective **Whispers** chat instead, turn off **Separate whispers by
 
 ## Scrollback
 
-Guild, Party, Loot, and Whispers save their last 50 messages by default. Each chat’s settings let you turn this off or set a limit from 1 to 500 messages. The Whispers setting applies to every whisper conversation. Past messages load only when the history window opens, not when a notification appears. A new session starts with a `---` divider in the history, followed by the date if the day also changed.
+Guild, Party, Loot, and Whispers save their last 50 messages by default. Use **Max saved messages** in the main StackChat settings to set a limit from 1 to 500 per chat (per conversation for Whispers). Each chat’s settings still let you turn saving on or off. Past messages load only when the history window opens, not when a notification appears. A new session starts with a `---` divider in the history, followed by the date if the day also changed.
 
 Guild history is shared by your characters in the same guild. Other histories are per-character, including Party, Loot, and Whispers. Messages are stored locally in WoW’s SavedVariables; don’t share those files if you want to keep your chat private. Restricted messages and whispers without a reliable contact identity are not saved. Changes are batched at most once per second, so reloading or logging out during that interval can leave the newest messages unsaved.
 

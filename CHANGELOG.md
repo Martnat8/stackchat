@@ -5,6 +5,12 @@
 - Enter, `/`, and Reply skip minimized whispers. When there’s no eligible chat, the shortcuts open Party, Guild, or Local, in that order.
 - Separate whisper chats with no sent or received messages are deleted after three minutes or as soon as you minimize them. Unsent drafts in those chats are discarded.
 - Minimized chat notifications show the source chat title above the message, with less space below the message and before the Shared button when it’s underneath.
+- Moved the scrollback limit to the global **Max saved messages** setting. It defaults to 50 per chat and shows an inline error for invalid entries.
+- Moved **Show player last names** to the main StackChat settings so it applies to all chats.
+- Removed the global visibility timeout and override checkboxes. Each chat’s window timeout can be set directly; Shared notifications use the standard timing.
+- Trade now combines Trade, TradeLocal, and Services, with a checkbox for each feed in Trade settings.
+- Added independent message-type checkboxes to mixed-feed chats, including Local, Guild, group chats, Whispers, Loot, System Messages, and channel notices.
+- Added a built-in **Defense** chat for LocalDefense, with its own feed checkbox. WorldDefense is not routed to it yet.
 
 ## [0.1.0b7] - 2026-12-08
 

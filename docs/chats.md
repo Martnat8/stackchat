@@ -33,15 +33,16 @@ This inventory uses the **WoW: Forever** client event list as its baseline. It a
 
 ## Numbered public and custom channels
 
-`/1`, `/2`, and other `/N` shortcuts refer to **local channel slots**, not fixed channel identities. **General** and **Trade** are built in. Use **Pinned channels** in StackChat settings to add other joined channels or linked community streams. Pins keep the channel identity and resolve its current slot when sending. Availability depends on the client, realm, and which channels you’ve joined.
+`/1`, `/2`, and other `/N` shortcuts refer to **local channel slots**, not fixed channel identities. **General**, **Trade**, and **Defense** are built in. Use **Pinned channels** in StackChat settings to add other joined channels or linked community streams. Pins keep the channel identity and resolve its current slot when sending. Availability depends on the client, realm, and which channels you’ve joined.
 
 | Channel | WoW event | Description | StackChat window | Recommended change |
 | --- | --- | --- | --- | --- |
 | General | `CHAT_MSG_CHANNEL` | Public chat for the current zone, often in slot `/1`. | General |  |
-| Trade | `CHAT_MSG_CHANNEL` | Buying and selling goods and discussing profession services; shared across participating cities and hubs. Often `/2`. | Trade |  |
-| Trade (Services) | `CHAT_MSG_CHANNEL` | Separate Retail channel for finding or advertising raid, dungeon, and PvP services. It is not the regular Trade channel. | Pinned channel (opt-in) | Offer a separate opt-in Services chat where supported; keep it out of Trade. |
-| Local Defense | `CHAT_MSG_CHANNEL` | Zone-specific defense and world-PvP alerts or coordination, where offered. | Pinned channel (opt-in) | Offer as an opt-in joined channel where supported. |
-| World Defense | `CHAT_MSG_CHANNEL` | Broader world-PvP defense alerts or coordination on versions that offer this channel. | Pinned channel (opt-in) | Offer as an opt-in joined channel where supported. |
+| Trade | `CHAT_MSG_CHANNEL` | Buying and selling goods and discussing professions. Often `/2`. The Trade window’s input still sends to regular Trade. | Trade | Toggle independently in Trade settings. |
+| Trade (Local) / TradeLocal | `CHAT_MSG_CHANNEL` | Local trade for the current area in WoW: Forever. | Trade | Toggle independently in Trade settings. |
+| Trade (Services) / Services | `CHAT_MSG_CHANNEL` | Separate channel for finding or advertising services. | Trade | Toggle independently in Trade settings. |
+| LocalDefense | `CHAT_MSG_CHANNEL` | Zone-specific defense and world-PvP alerts or coordination. The Defense window’s input sends to this channel. | Defense (when joined) | Toggle in Defense settings. |
+| WorldDefense | `CHAT_MSG_CHANNEL` | Broader world-PvP defense alerts or coordination on versions that offer this channel. | Pinned channel (if available) | Not routed to Defense yet. |
 | LookingForGroup / Looking for Group | `CHAT_MSG_CHANNEL` | Broad public text channel for recruiting groups, especially in Classic. Separate from Group Finder listings and Instance chat. | Pinned channel (opt-in) | Offer a separate opt-in Looking for Group chat; keep recruitment out of Party and Instance. |
 | Guild Recruitment | `CHAT_MSG_CHANNEL` | Public guild recruiting channel on clients or realms where offered. Separate from private Guild chat. | Pinned channel (opt-in) | Offer as an opt-in public channel; keep it separate from Guild. |
 | Newcomer Chat | `CHAT_MSG_CHANNEL` | Help channel for eligible new players and volunteer guides. The local slot varies. | Pinned channel (opt-in) | Offer an opt-in Newcomer chat for eligible players. |
@@ -50,10 +51,12 @@ This inventory uses the **WoW: Forever** client event list as its baseline. It a
 
 ## Channel housekeeping and delivery notices
 
+Mixed-feed chats have a checkbox for each routed message type in their own settings. Turning one off hides its visible history and stops new messages of that type from appearing or notifying; it doesn’t change where the input sends. The **Whispers** settings apply to all whisper windows in either layout. Channel join and leave notices have separate switches; routine status notices about other players remain opt-in.
+
 | Message type | WoW event | Description | StackChat window | Recommended change |
 | --- | --- | --- | --- | --- |
-| Channel join | `CHAT_MSG_CHANNEL_JOIN` | A participant joined a numbered channel; distinct from their first chat message. | Affected chat (opt-in) | Offer an off-by-default join/leave filter in the affected chat. |
-| Channel leave | `CHAT_MSG_CHANNEL_LEAVE` | A participant left a numbered channel. | Affected chat (opt-in) | Use the same opt-in join/leave filter as join notices. |
+| Channel join | `CHAT_MSG_CHANNEL_JOIN` | A participant joined a numbered channel; distinct from their first chat message. | Affected chat (opt-in) | Has its own checkbox, off by default. |
+| Channel leave | `CHAT_MSG_CHANNEL_LEAVE` | A participant left a numbered channel. | Affected chat (opt-in) | Has its own checkbox, off by default. |
 | Leave prevented | `CHAT_MSG_CHANNEL_LEAVE_PREVENTED` | The client prevented leaving a channel. | Affected chat or System Messages | Show in the affected chat when known; otherwise use System Messages. |
 | Channel list | `CHAT_MSG_CHANNEL_LIST` | Channel member-list output, for example in response to a channel list command. | Affected chat or System Messages | Show only when explicitly requested, in the affected chat when known. |
 | Channel notice | `CHAT_MSG_CHANNEL_NOTICE` | Channel status or configuration notices such as you joining or leaving, or an error entering the channel. | Affected chat or System Messages | Show the player's own channel status and errors in the affected chat; make routine notices optional. |
@@ -69,11 +72,11 @@ This inventory uses the **WoW: Forever** client event list as its baseline. It a
 
 | Message type | WoW event | Description | StackChat window | Recommended change |
 | --- | --- | --- | --- | --- |
-| NPC say | `CHAT_MSG_MONSTER_SAY` | Nearby NPC dialogue. | Local | Make NPC dialogue optional in Local, on by default. |
-| NPC yell | `CHAT_MSG_MONSTER_YELL` | NPC shout or announcement. | Local | Use the same Local NPC dialogue filter as NPC say. |
-| NPC emote | `CHAT_MSG_MONSTER_EMOTE` | Scripted NPC action or narrative line rather than speech. | Local | Use the same Local NPC dialogue filter as NPC say. |
-| NPC whisper | `CHAT_MSG_MONSTER_WHISPER` | Private NPC dialogue to the player, not an addressable character whisper. | Local | Route to Local under the NPC dialogue filter; distinguish it from player whispers. |
-| NPC party dialogue | `CHAT_MSG_MONSTER_PARTY` | Scripted NPC dialogue directed to the party. Stock groups this with Party, but StackChat does not. | Local | Route to Local under the NPC dialogue filter; keep Party for player coordination. |
+| NPC say | `CHAT_MSG_MONSTER_SAY` | Nearby NPC dialogue. | Local | Toggle NPC speech independently in Local settings. |
+| NPC yell | `CHAT_MSG_MONSTER_YELL` | NPC shout or announcement. | Local | Toggle NPC yells independently in Local settings. |
+| NPC emote | `CHAT_MSG_MONSTER_EMOTE` | Scripted NPC action or narrative line rather than speech. | Local | Toggle NPC emotes independently in Local settings. |
+| NPC whisper | `CHAT_MSG_MONSTER_WHISPER` | Private NPC dialogue to the player, not an addressable character whisper. | Local | Toggle NPC whispers independently in Local settings. |
+| NPC party dialogue | `CHAT_MSG_MONSTER_PARTY` | Scripted NPC dialogue directed to the party. Stock groups this with Party, but StackChat does not. | Local | Toggle NPC party dialogue independently in Local settings. |
 | Boss emote | `CHAT_MSG_RAID_BOSS_EMOTE` | Encounter emote or mechanic warning from a boss or script, not a player's `/rw`. | Encounter | Add a minimized, read-only Encounter chat; keep Blizzard’s on-screen warnings. |
 | Boss whisper | `CHAT_MSG_RAID_BOSS_WHISPER` | Encounter instruction or warning directed to a particular player. | Encounter | Route to Encounter and distinguish personal cues from group-wide ones. |
 | Neutral battleground announcement | `CHAT_MSG_BG_SYSTEM_NEUTRAL` | Match announcement without a faction attribution, such as a start or objective update. | Battleground Updates | Add a minimized, read-only Battleground Updates chat during matches. |
@@ -92,7 +95,7 @@ StackChat's System Messages window is an explicit event list, not a catch-all. G
 | Battle.net system | `CHAT_MSG_BN` | General Battle.net service or social notices, separate from private messages. | System Messages |  |
 | Battle.net alert | `CHAT_MSG_BN_INLINE_TOAST_ALERT` | Inline social alert, for example friend presence or friend-invite feedback. | System Messages | Make Battle.net social alerts optional in System Messages, separate from service notices. |
 | Battle.net broadcast | `CHAT_MSG_BN_INLINE_TOAST_BROADCAST` | Inline notice for a friend's Battle.net broadcast/status message. | System Messages | Make friend broadcasts optional in System Messages, off by default. |
-| Own Battle.net broadcast | `CHAT_MSG_BN_INLINE_TOAST_BROADCAST_INFORM` | Confirmation that the player's own Battle.net broadcast/status was sent. | System Messages | Use the same broadcast filter as friend broadcasts. |
+| Own Battle.net broadcast | `CHAT_MSG_BN_INLINE_TOAST_BROADCAST_INFORM` | Confirmation that the player's own Battle.net broadcast/status was sent. | System Messages | Has its own checkbox, off by default. |
 | Battle.net conversation notice | `CHAT_MSG_BN_INLINE_TOAST_CONVERSATION` | Conversation-related inline notice where emitted, not a normal whisper. | System Messages | Make Battle.net conversation notices optional in System Messages. |
 | Guild message of the day | `GUILD_MOTD` | Guild's welcome or announcement text. Stock Guild chat subscribes to this separately. | Guild | Show in Guild as a system-colored line, without triggering an unread alert. |
 | Achievement | `CHAT_MSG_ACHIEVEMENT` | Notice that a player earned an achievement. | Progression | Offer in a read-only Progression chat, minimized by default. |
@@ -102,8 +105,8 @@ StackChat's System Messages window is an explicit event list, not a catch-all. G
 | Money | `CHAT_MSG_MONEY` | Coin and money-related lines emitted on the money feed. | Loot |  |
 | Currency | `CHAT_MSG_CURRENCY` | Currency gains or changes emitted on the currency feed. | Loot |  |
 | Collected appearance | `CHAT_MSG_COLLECTED_APPEARANCE` | Notice that a transmog appearance was added to the collection. | Progression | Offer in Progression under a collection filter. |
-| Skill | `CHAT_MSG_SKILL` | Skill learned or skill increased feedback. | Progression | Offer in Progression under a skill and profession filter. |
-| Trade skills | `CHAT_MSG_TRADESKILLS` | Profession-related chat output; not the public Trade channel. | Progression | Route to the same Progression filter as skill notices, not Trade. |
+| Skill | `CHAT_MSG_SKILL` | Skill learned or skill increased feedback. | Progression | Toggle skill changes independently in Progression settings. |
+| Trade skills | `CHAT_MSG_TRADESKILLS` | Profession-related chat output; not the public Trade channel. | Progression | Toggle profession messages independently in Progression settings. |
 | Opening | `CHAT_MSG_OPENING` | Opening or unlocking feedback where emitted by the client. | Not displayed |  |
 | Pet info | `CHAT_MSG_PET_INFO` | Pet-related informational output, separate from the pet battle log. | Not displayed |  |
 | Miscellaneous combat info | `CHAT_MSG_COMBAT_MISC_INFO` | Miscellaneous combat-related chat feedback, not the raw combat log. | Not displayed |  |
