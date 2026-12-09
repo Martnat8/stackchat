@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: StackChat
 ## Notes: Separate windows for local, guild, party, whispers, and channel chat.
-## Version: 0.1.0b7
+## Version: 0.1.0b8
 ## SavedVariables: StackChatDB
 
 Settings.lua

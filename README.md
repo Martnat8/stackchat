@@ -1,6 +1,6 @@
 # StackChat
 
-**Version:** 0.1.0b7
+**Version:** 0.1.0b8
 
 StackChat is a WoW: Forever addon (interface `16001`) that splits chat into stackable windows. See [chat coverage](docs/chats.md) for supported and unsupported channels.
 
