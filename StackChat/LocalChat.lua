@@ -1821,5 +1821,5 @@ loader:SetScript("OnEvent", function(self, _, loadedAddon)
     end
     stack:Start()
     setSocialButtonShown = addon.CreateSocialButton(global, shared.getHeaderPosition())
-    addon.RegisterChatInputBindings(global, whispers)
+    addon.RegisterChatInputBindings(global, whispers, { windows.partyChat, windows.guildChat, windows.localChat })
 end)

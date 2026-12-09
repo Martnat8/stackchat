@@ -157,7 +157,11 @@ local function submitSlashCommand(text)
     return true
 end
 
-local function routeCommand(input, text)
+local function isMinimizedWhisper(destination)
+    return destination.channel.sendType == "WHISPER" and destination.isMinimized()
+end
+
+local function routeCommand(input, text, replyKey)
     local command = text:lower()
     local route = commandRoutes[command] or commandRoutes[(command:gsub(" $", ""))]
     if not route then return false end
@@ -165,11 +169,12 @@ local function routeCommand(input, text)
     if route.getDestination then
         destination = route.getDestination()
         if not destination then
+            if replyKey then return false end
             showError("StackChat: No incoming whisper to reply to. Use /w Name message.")
             return true
         end
     end
-    if not destination.isAvailable() then return false end
+    if not destination.isAvailable() or (replyKey and isMinimizedWhisper(destination)) then return false end
     local prefix, errorText = route.prefix
     if type(prefix) == "function" then
         prefix, errorText = prefix()
@@ -179,6 +184,8 @@ local function routeCommand(input, text)
     end
     if prefix then
         openInput(destination, prefix, #prefix)
+    elseif replyKey then
+        return false
     elseif errorText then
         showError(errorText)
     end
@@ -186,7 +193,7 @@ local function routeCommand(input, text)
 end
 
 local function trimTrailing(text)
-    return text:gsub("%s+$", "")
+    return (text:gsub("%s+$", ""))
 end
 
 local function createInput(layoutFrame)
@@ -281,7 +288,7 @@ function addon.CreateChatInput(layoutFrame, channel, shared, isMinimized, isAvai
     local input = createInput(layoutFrame)
     if not input then return end
     local destination = {
-        index = #destinations + 1, channel = channel, isAvailable = isAvailable,
+        index = #destinations + 1, channel = channel, isAvailable = isAvailable, isMinimized = isMinimized,
         sharedInput = shared.input, selectShared = shared.selectInput,
         getInput = function() return isMinimized() and shared.input or input end,
     }
@@ -314,10 +321,13 @@ function addon.CreateChatInput(layoutFrame, channel, shared, isMinimized, isAvai
     end
     return input, updateInput, destination, unregister
 end
-function addon.RegisterChatInputBindings(options, whispers)
-    -- The first registered destination is Local, the default for Enter and /.
-    local defaultDestination = destinations[1]
-    if not defaultDestination then return end
+function addon.RegisterChatInputBindings(options, whispers, fallbackChats)
+    if #destinations == 0 then return end
+    local function fallbackDestination()
+        for _, chat in ipairs(fallbackChats) do
+            if chat.destination and chat.destination.isAvailable() then return chat.destination end
+        end
+    end
     if whispers then commandRoutes["/r"] = { getDestination = whispers.reply, prefix = "" } end
     if ChatFrameUtil then
         wrapLinkInsertion(ChatFrameUtil, "InsertLink")
@@ -354,17 +364,21 @@ function addon.RegisterChatInputBindings(options, whispers)
     binding:RegisterForClicks("LeftButtonDown", "RightButtonDown", "MiddleButtonDown")
     binding:SetScript("OnClick", function(_, button)
         pendingShortcutEcho = nil
-        local character = button == "RightButton" and "/" or button == "MiddleButton" and "r"
+        local character = button == "RightButton" and "/" or button == "MiddleButton" and "r" or nil
         if activeInput then
             -- Keep typed text if an override wins over native edit-box input.
             if character then activeInput:Insert(character) end
-        elseif button == "RightButton" then
-            openInput(defaultDestination, character, 1)
         elseif button == "MiddleButton" then
-            routeCommand(nil, "/r")
+            if not routeCommand(nil, "/r", true) then
+                local destination = fallbackDestination()
+                if destination then openInput(destination) end
+            end
         else
-            local destination = lastDestination and lastDestination.isAvailable() and lastDestination or defaultDestination
-            openInput(destination)
+            local destination = lastDestination
+            if not destination or not destination.isAvailable() or isMinimizedWhisper(destination) then
+                destination = fallbackDestination()
+            end
+            if destination then openInput(destination, character, character and 1) end
         end
         -- WoW can also deliver the binding's character as text input in the same frame.
         if character and activeInput then

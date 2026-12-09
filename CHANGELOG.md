@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Enter, `/`, and Reply skip minimized whispers. When there’s no eligible chat, the shortcuts open Party, Guild, or Local, in that order.
+
 ## [0.1.0b7] - 2026-12-08
 
 - At login and after you use `/reload`, StackChat starts with the chat history windows closed. Click a chat button to open its history window.

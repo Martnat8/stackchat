@@ -452,7 +452,7 @@ assert(toast.parent.h == wideHeight, 'wider toasts should shrink to fit fewer li
 advanceToast(toast, 12); tick(); assert(toast.parent.h == 30, 'next short toast should shrink the window')
 advanceToast(toast, 12); tick(); assert(not toast.shown)
 
-binding:fire('OnClick', 'LeftButton'); assert(localInput.shown and not input.shown)
+localInput:Show(); localInput:SetFocus()
 localInput:SetText('draft'); localInput:SetCursorPosition(2)
 localInput:fire('OnTabPressed') -- Guild
 local guildInput = child(guild.parent, 'EditBox'); assert(guildInput.shown)
@@ -467,7 +467,7 @@ input:fire('OnEnterPressed'); assert(sent[1][2] == 'CHANNEL' and sent[1][4] == 4
 binding:fire('OnClick', 'LeftButton'); assert(input.shown)
 input:SetText('/g'); input:fire('OnEnterPressed'); assert(guildInput.shown and not input.shown)
 guildInput:fire('OnEscapePressed')
-binding:fire('OnClick', 'RightButton')
+localInput:Show(); localInput:SetFocus()
 localInput:SetText('/g '); localInput:fire('OnTextChanged', true)
 assert(guildInput:HasFocus() and guildInput:GetText() == '' and not localInput:IsShown(),
     'the Guild shortcut should still switch to an empty composer on space')
@@ -765,7 +765,7 @@ do
     assert(not party:IsVisible() and partyButton:IsVisible() and placementOf(party).h == 1)
     click(partyButton)
     assert(not guildButton:IsVisible())
-    composerBinding:fire('OnClick', 'RightButton')
+    localComposer:Show(); localComposer:SetFocus()
     localComposer:SetText('/p'); localComposer:fire('OnTabPressed')
     assert(partyInput:IsVisible())
     inParty = false; emit('GROUP_ROSTER_UPDATE')
@@ -982,7 +982,7 @@ do
     stockInput:SetFocus(); bagClick(); stockInput:ClearFocus()
     assert(splits == 1 and stockCalls == 3 and stockInput:GetText() == itemLink)
 
-    openChat:fire('OnClick', 'LeftButton')
+    composer:Show(); composer:SetFocus()
     assert(composer:HasFocus() and composer.visibleBytes == 255)
     local prefix = ('a'):rep(230)
     composer:SetText(prefix .. ' end'); composer:SetCursorPosition(#prefix)
@@ -1650,11 +1650,8 @@ do
     assert(not deleteToast:IsVisible(), 'the stack notification is removed')
     assert(not conversation('Battle.net Contact') and not battleButton:IsVisible() and #battleHistory.messages == 0)
     assert(not battleInput:HasFocus() and battleInput:GetText() == '', 'deleting the destination clears its draft')
-    local oldErrors, replyError = UIErrorsFrame
-    UIErrorsFrame = { AddMessage = function(_, text) replyError = text end }
     binding:fire('OnClick', 'MiddleButton')
-    UIErrorsFrame = oldErrors
-    assert(not battleInput:HasFocus() and replyError:find('No incoming whisper', 1, true), 'Reply cannot target the deleted contact')
+    assert(not battleInput:HasFocus(), 'Reply cannot target the deleted contact')
     assert(not histories[historyKey] and histories['Player-Layout/player:shared contact'])
     advance(1)
     assert(not histories[historyKey], 'pending messages cannot recreate deleted history')
@@ -1904,14 +1901,17 @@ do
     local oldErrors, oldBNSend, oldSecret = UIErrorsFrame, BNSendWhisper, issecretvalue
     UIErrorsFrame = { AddMessage = function(_, text) errors[#errors + 1] = text end }
     BNSendWhisper = function(id, text) bnSent[#bnSent + 1] = {id, text} end
-    openChat:fire('OnClick', 'LeftButton')
+    local function focusLocal()
+        localComposer:Show(); localComposer:SetFocus()
+    end
+    focusLocal()
     for _, input in ipairs({localComposer, guildComposer, partyComposer, sharedComposer, sharedComposer}) do
         input:fire('OnTabPressed')
     end
     assert(composer:HasFocus(), 'Whispers must participate in Tab navigation')
     composer:fire('OnEscapePressed')
     for _, event in ipairs({'OnEnterPressed', 'OnTabPressed'}) do
-        openChat:fire('OnClick', 'RightButton')
+        focusLocal()
         assert(localComposer:HasFocus())
         localComposer:SetText('/W'); localComposer:fire(event)
         assert(composer:HasFocus() and composer:GetText() == '' and not localComposer:IsShown(),
@@ -1940,7 +1940,7 @@ do
     assert(history.messages[2] == 'To [Other-Realm] outgoing' and history.messageColor[2] == .4)
     openChat:fire('OnClick', 'LeftButton'); composer:SetText('follow up'); composer:fire('OnEnterPressed')
     assert(sent[#sent][4] == 'Other-Realm', 'outgoing whispers must update the conversation target')
-    openChat:fire('OnClick', 'RightButton')
+    focusLocal()
     localComposer:SetText('/R '); localComposer:fire('OnTextChanged', true)
     local playerReply = '/w Friend-Realm '
     assert(composer:HasFocus() and composer:GetText() == playerReply and composer:GetCursorPosition() == #playerReply,
@@ -1973,7 +1973,7 @@ do
     openChat:fire('OnClick', 'LeftButton'); composer:SetText('do not misdirect'); composer:fire('OnEnterPressed')
     assert(#sent == count + 2 and composer:HasFocus())
     composer:fire('OnEscapePressed')
-    openChat:fire('OnClick', 'RightButton')
+    focusLocal()
     localComposer:SetText('/r'); localComposer:fire('OnTabPressed')
     assert(localComposer:HasFocus() and errors[#errors]:find('No incoming whisper', 1, true),
         'a restricted incoming sender must not reuse the previous reply target')
@@ -2036,7 +2036,8 @@ do
     localComposer:fire('OnEscapePressed')
     fireBinding('R', true)
     fireBinding('R', false)
-    assert(not composer:IsShown(), 'R must not use a stale reply target after a restricted sender')
+    assert(partyComposer:HasFocus() and not composer:IsShown(), 'R must fall back instead of using a stale reply target')
+    partyComposer:fire('OnEscapePressed')
     emit('CHAT_MSG_BN_WHISPER', 'BN again', 'Real Friend', 42)
     fireBinding('R', true)
     local bnReply = '/w Real Friend '
@@ -2055,7 +2056,7 @@ do
     openChat:fire('OnEvent', 'UPDATE_BINDINGS')
     assert(next(overrides) == nil, 'custom Enter, slash, and R bindings must not be overridden')
     InCombatLockdown, GetBindingAction, ClearOverrideBindings, SetOverrideBindingClick = oldCombat, oldAction, oldClear, oldOverride
-    openChat:fire('OnClick', 'RightButton')
+    focusLocal()
     localComposer:SetText('/w '); localComposer:fire('OnTextChanged', true)
     assert(composer:HasFocus() and composer:GetText() == '/w ' and composer:GetCursorPosition() == 3,
         'typing /w and a space should switch to Whispers without losing the recipient command')
@@ -2068,13 +2069,13 @@ do
     assert(whisperDB.whisperChat.state == 'minimized' and sharedToast:IsVisible())
     assert(sharedToast.parts[1]:GetText() == '[Friend-Realm] shared whisper')
     openChat:fire('OnClick', 'RightButton')
-    localComposer:SetText('/w'); localComposer:fire('OnEnterPressed')
+    partyComposer:SetText('/w'); partyComposer:fire('OnEnterPressed')
     assert(sharedComposer:HasFocus() and sharedComposer:GetText() == '' and not composer:IsVisible(),
         '/w routes to Shared when Whispers is minimized')
     sharedComposer:SetText('shared reply'); sharedComposer:fire('OnEnterPressed')
     assert(sent[#sent][1] == 'shared reply' and sent[#sent][4] == 'Friend-Realm')
     openChat:fire('OnClick', 'RightButton')
-    localComposer:SetText('/r'); localComposer:fire('OnTabPressed')
+    partyComposer:SetText('/r'); partyComposer:fire('OnTabPressed')
     assert(sharedComposer:HasFocus() and sharedComposer:GetText() == playerReply and not composer:IsVisible(),
         '/r opens the named reply in Shared when Whispers is minimized')
     sharedComposer:fire('OnEscapePressed')
@@ -2098,15 +2099,14 @@ do
     }
     local db = { global = { hideStockChat = true, separateWhispers = false } }
     initialize(db)
-    local whispers, composer, sharedComposer, localComposer, openChat
+    local whispers, composer, sharedComposer, localComposer
     for _, f in ipairs(frames) do
         if f.events.CHAT_MSG_WHISPER then whispers, composer = f, child(f.parent, 'EditBox') end
         if f.events.CHAT_MSG_SAY then localComposer = child(f.parent, 'EditBox') end
         if not sharedComposer and f.kind == 'EditBox' then sharedComposer = f end
-        if f.name == 'StackChatOpenChatButton' then openChat = f end
     end
 
-    openChat:fire('OnClick', 'LeftButton')
+    localComposer:Show(); localComposer:SetFocus()
     localComposer:SetText('Local draft')
     ChatFrameUtil.SendTell('Leader-Realm')
     local prefix = SLASH_WHISPER1 .. ' Leader-Realm '
@@ -2135,9 +2135,67 @@ do
     ChatFrameUtil, SLASH_WHISPER1, issecretvalue = oldUtil, oldWhisperCommand, oldSecret
 end
 
+-- Chat-opening shortcuts fall back by membership rather than opening a minimized whisper.
+do
+    local wasInParty, wasInGuild, oldTimer = inParty, inGuild, C_Timer
+    C_Timer = { NewTimer = function() return { Cancel = function() end } end }
+    for _, separate in ipairs({true, false}) do
+        for _, membership in ipairs({
+            {true, true, 'CHAT_MSG_PARTY'}, {false, true, 'CHAT_MSG_GUILD'}, {false, false, 'CHAT_MSG_SAY'},
+        }) do
+            for _, button in ipairs({'LeftButton', 'RightButton', 'MiddleButton'}) do
+                inParty, inGuild = membership[1], membership[2]
+                initialize({global = {separateWhispers = separate}})
+                local openChat, fallback
+                for _, f in ipairs(frames) do
+                    if f.name == 'StackChatOpenChatButton' then openChat = f end
+                    if f.events[membership[3]] then fallback = child(f.parent, 'EditBox') end
+                end
+                local function checkFallback(reason)
+                    openChat:fire('OnClick', button, true)
+                    assert(fallback:HasFocus() and fallback:IsVisible(), button .. ' should use ' .. membership[3] .. ': ' .. reason)
+                    local prefix = button == 'RightButton' and '/' or ''
+                    assert(fallback:GetText() == prefix)
+                    if button ~= 'LeftButton' then
+                        fallback:Insert(button == 'RightButton' and '/' or 'r')
+                        fallback:fire('OnTextChanged', true)
+                        assert(fallback:GetText() == prefix, 'the fallback must suppress the shortcut character echo')
+                    end
+                    fallback:fire('OnEscapePressed')
+                end
+                checkFallback('no previous chat')
+
+                for _, f in ipairs(frames) do
+                    if f.events.CHAT_MSG_WHISPER then f:fire('OnEvent', 'CHAT_MSG_WHISPER', 'hello', 'Friend-Realm') end
+                end
+                openChat:fire('OnClick', 'MiddleButton', true)
+                local whisperInput
+                for _, f in ipairs(frames) do
+                    if f.kind == 'EditBox' and f:HasFocus() then whisperInput = f; break end
+                end
+                assert(whisperInput and whisperInput ~= fallback and whisperInput:IsVisible(), 'R should reply to a docked whisper')
+                whisperInput:fire('OnEscapePressed')
+                openChat:fire('OnClick', button, true)
+                assert(whisperInput:HasFocus(), button .. ' should still open a docked recent or reply whisper')
+                whisperInput:fire('OnEscapePressed')
+
+                local whisperButton = chatButton(child(whisperInput.parent, 'Frame'))
+                contextAction(whisperButton, 'Minimize')
+                assert(not whisperButton:IsShown())
+                checkFallback('the previous whisper is minimized')
+                for _, f in ipairs(frames) do
+                    assert(f.kind ~= 'EditBox' or not f:HasFocus(), 'the shortcut must not focus a whisper in Shared')
+                end
+            end
+        end
+    end
+    inParty, inGuild, C_Timer = wasInParty, wasInGuild, oldTimer
+end
+
 -- If the slash override fires while typing, it must insert rather than swallow the key.
 do
-    local oldUtil = ChatFrameUtil
+    local oldUtil, wasInParty, wasInGuild = ChatFrameUtil, inParty, inGuild
+    inParty, inGuild = false, false
     for _, state in ipairs({ 'docked', 'floating', 'minimized' }) do
         initialize({ localChat = { state = state } })
         local openChat
@@ -2179,7 +2237,7 @@ do
             'typing a bound slash must not switch back to Local')
         switched:fire('OnEscapePressed')
     end
-    ChatFrameUtil = oldUtil
+    ChatFrameUtil, inParty, inGuild = oldUtil, wasInParty, wasInGuild
 end
 
 do
@@ -2299,14 +2357,14 @@ do
 
     local composer, binding
     for _, f in ipairs(frames) do
-        if f.events.CHAT_MSG_SAY then composer = child(f.parent, 'EditBox') end
         if f.name == 'StackChatOpenChatButton' then binding = f end
     end
     local nativeCommand
     ChatFrame1EditBox:SetScript('OnEnterPressed', function(self) nativeCommand = self:GetText() end)
     function ChatFrame1EditBox:GetScript(event) return self.scripts[event] end
     binding:fire('OnClick', 'RightButton')
-    assert(composer:IsVisible())
+    for _, f in ipairs(frames) do if f.kind == 'EditBox' and f:HasFocus() then composer = f; break end end
+    assert(composer and composer:IsVisible())
     composer:SetText('/mockcommand'); composer:fire('OnEnterPressed')
     assert(nativeCommand == '/mockcommand' and not composer:IsShown())
 
