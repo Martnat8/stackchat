@@ -85,6 +85,9 @@ local function widget(kind, name, parent)
     function f:SetScrollChild(body) self.scrollChild = body end
     function f:SetAlpha(a) self.alpha = a end
     function f:GetAlpha() return self.alpha end
+    function f:GetEffectiveAlpha()
+        return self.alpha * (type(self.parent) == 'table' and self.parent:GetEffectiveAlpha() or 1)
+    end
     function f:SetParent(p) self.parent = p end
     function f:GetParent() return rawget(self, 'parent') end
     function f:SetAllPoints(p) self.allPoints = p end
@@ -746,6 +749,93 @@ frame(.5); displaying('busy 4')
 frame(.75); displaying('busy 4', .875)
 frame(1.75); assert(not timingToast:IsShown())
 frame(15, 'back to quiet'); frame(9.5); displaying('back to quiet')
+
+-- The message border follows the visible box, including its existing fade.
+do
+    local oldPixels, oldSay, oldYell, oldLoot, oldSystem = PixelUtil, ChatTypeInfo.SAY, ChatTypeInfo.YELL,
+        ChatTypeInfo.LOOT, ChatTypeInfo.SYSTEM
+    PixelUtil = { GetPixelToUIUnitFactor = function() return .5 end }
+    ChatTypeInfo.SAY, ChatTypeInfo.YELL = { r = .2, g = .4, b = .6 }, { r = .8, g = .3, b = .1 }
+    ChatTypeInfo.LOOT, ChatTypeInfo.SYSTEM = { r = .2, g = .8, b = .3 }, { r = 1, g = .8, b = 0 }
+    initialize({ settings = { windowSeconds = 2 } })
+    local localWindow, lootWindow, systemWindow, sharedToast
+    for _, f in ipairs(frames) do
+        if f.events.CHAT_MSG_SAY then localWindow = f end
+        if f.events.CHAT_MSG_LOOT then lootWindow = f end
+        if f.events.CHAT_MSG_SYSTEM then systemWindow = f end
+        if f.scripts.OnUpdate and f.hyperlinks == true then sharedToast = f end
+        if f.scripts.OnUpdate and f.parent == UIParent then driver = f end
+    end
+    local function outlineFor(content)
+        for _, f in ipairs(frames) do
+            if f.parent == content and f.allPoints == content and #f.parts == 4 and f.parts[1].kind == 'Texture' then
+                return f
+            end
+        end
+    end
+    local function checkColor(outline, color)
+        for _, edge in ipairs(outline.parts) do
+            local fill = edge.fill
+            assert(fill[1] == color.r and fill[2] == color.g and fill[3] == color.b)
+        end
+    end
+    local preview
+    for _, f in ipairs(frames) do
+        if f.parent == localWindow.parent and f.hyperlinks == true then preview = f end
+    end
+    local button = chatButton(localWindow)
+    localWindow:fire('OnEvent', 'CHAT_MSG_SAY', 'outline preview', 'Sender'); tick()
+    local outline = assert(outlineFor(preview))
+    outline:SetSize(80, 40) -- Model the size inherited from the anchored preview.
+    local top, right, bottom, left = unpack(outline.parts)
+    assert(not top:IsShown() and not right:IsShown(), 'the outline starts empty')
+    outline:fire('OnUpdate', .02)
+    assert(top:IsShown() and top:GetWidth() < 80 and top:GetHeight() == 1 and top.points.TOPLEFT,
+        'the trace starts at the top left with a two-pixel thickness')
+    assert(not right:IsShown() and not bottom:IsShown() and not left:IsShown())
+    outline:fire('OnUpdate', .04)
+    assert(top:GetWidth() == 80 and right:IsShown() and right:GetHeight() < 39 and not bottom:IsShown())
+    outline:fire('OnUpdate', .04)
+    assert(right:GetHeight() == 39 and bottom:IsShown() and bottom:GetWidth() < 79 and not left:IsShown())
+    outline:fire('OnUpdate', .05)
+    assert(bottom:GetWidth() == 79 and left:IsShown() and left:GetHeight() < 38)
+    outline:fire('OnUpdate', .02)
+    assert(left:GetHeight() == 38 and not outline.scripts.OnUpdate, 'the border stays complete without a per-frame update')
+    checkColor(outline, ChatTypeInfo.SAY)
+    button:fire('OnUpdate', 3)
+    assert(preview:GetAlpha() == .5 and top:GetEffectiveAlpha() == .5, 'the border fades with the preview')
+    click(button)
+    assert(outlineFor(localWindow) == outline and top:IsVisible() and top:GetEffectiveAlpha() == 1,
+        'opening history keeps the outline at full opacity')
+    outline:SetSize(100, 60)
+    assert(top:GetWidth() == 100 and left:GetHeight() == 58, 'the complete border follows size changes')
+    localWindow:fire('OnEvent', 'CHAT_MSG_YELL', 'outline history', 'Sender')
+    checkColor(outline, ChatTypeInfo.YELL)
+    assert(top:IsVisible() and not outline.scripts.OnUpdate and not button.scripts.OnUpdate)
+    click(button)
+    assert(not top:IsVisible(), 'closing history hides its outline')
+    localWindow:fire('OnEvent', 'CHAT_MSG_SAY', 'new outline', 'Sender')
+    assert(outlineFor(preview) == outline and outline.scripts.OnUpdate and not top:IsShown())
+    button:fire('OnUpdate', 4)
+    assert(not outline:IsVisible() and not outline.scripts.OnUpdate, 'an expired preview clears its outline')
+
+    lootWindow:fire('OnEvent', 'CHAT_MSG_LOOT', 'loot border')
+    local sharedOutline = assert(outlineFor(sharedToast))
+    sharedOutline:SetSize(80, 40)
+    sharedOutline:fire('OnUpdate', .2)
+    checkColor(sharedOutline, ChatTypeInfo.LOOT)
+    now = now + .5
+    systemWindow:fire('OnEvent', 'CHAT_MSG_SYSTEM', 'system border')
+    checkColor(sharedOutline, ChatTypeInfo.LOOT)
+    advanceToast(sharedToast, .05)
+    checkColor(sharedOutline, ChatTypeInfo.SYSTEM)
+    assert(not sharedOutline.scripts.OnUpdate, 'the visible border does not restart between queued messages')
+    advanceToast(sharedToast, 1.5)
+    assert(sharedOutline.parts[1]:GetEffectiveAlpha() == sharedToast:GetAlpha() and sharedToast:GetAlpha() < 1)
+    advanceToast(sharedToast, 1)
+    assert(not sharedOutline:IsVisible(), 'the Shared outline hides with the last notification')
+    PixelUtil, ChatTypeInfo.SAY, ChatTypeInfo.YELL, ChatTypeInfo.LOOT, ChatTypeInfo.SYSTEM = oldPixels, oldSay, oldYell, oldLoot, oldSystem
+end
 
 -- Membership is independent of the saved layout and chat input destination.
 do

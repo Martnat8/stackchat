@@ -250,6 +250,7 @@ function addon.CreateMinimizedChat(stack, global, padding, formatDate)
     local titleR, titleG, titleB = title:GetTextColor()
     local queue, first, last = {}, 1, 0
     local current, shownAt, fadeInAt, fadeStart
+    local setBorder = addon.CreateChatBorder()
     addon.EnableChatLinks(toast, function() return current and current.owner.printSystem end)
     local lastArrival, recentGap, olderGap, arrivalInterval
     local function setOpacity(alpha)
@@ -263,6 +264,7 @@ function addon.CreateMinimizedChat(stack, global, padding, formatDate)
         if not current then
             first, last = 1, 0
             setOpacity(0)
+            setBorder()
             toast:Hide()
             title:SetTextColor(titleR, titleG, titleB)
         else
@@ -295,6 +297,7 @@ function addon.CreateMinimizedChat(stack, global, padding, formatDate)
             metrics:SetText(message)
             text:SetText(message)
             text:SetTextColor(r, g, b)
+            setBorder(toast, r, g, b)
         else
             text:SetText("")
         end

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- A new message shows a border around the chat box in the message color. The border starts at the top left and goes clockwise. It stays visible while the box is open and fades with the box.
+
 ## [0.1.0b8] - 2026-12-09
 
 - Enter, `/`, and Reply skip minimized whispers. When there’s no eligible chat, the shortcuts open Party, Guild, or Local, in that order.

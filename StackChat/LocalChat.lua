@@ -410,6 +410,12 @@ local function chatColor(chatType)
         or ChatTypeInfo[chatType]
 end
 
+local function entryColor(entry)
+    local color = chatColor(entry.colorType) or chatColor(entry.chatType) or chatColor("SYSTEM")
+    if color then return color.r, color.g, color.b end
+    return 1, 1, 1
+end
+
 local function newSessionID()
     local alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
     local letters = {}
@@ -611,11 +617,14 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
 
     local background = chatHost:CreateTexture(nil, "BACKGROUND")
     background:SetColorTexture(0, 0, 0, 1)
+    local setBorder = addon.CreateChatBorder()
+    local borderEntry
     local function buttonExtent()
         return math.max(attachedButton:GetHeight(), titleHandle:GetHeight()) + BUTTON_GAP
     end
     local function updateBackground()
         local content = window:IsShown() and window or (toast:IsShown() and toast)
+        if content and borderEntry then setBorder(content, entryColor(borderEntry)) else setBorder() end
         if not content then
             background:SetAlpha(0)
             return
@@ -979,9 +988,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
             local prefix = MESSAGE_PREFIXES[chatType]
             if prefix then text = prefix .. text end
         end
-        local color = chatColor(entry.colorType) or chatColor(chatType) or chatColor("SYSTEM")
-        if color then return text, color.r, color.g, color.b end
-        return text, 1, 1, 1
+        return text, entryColor(entry)
     end
 
     local allows = messageFilter(channel.filters, options)
@@ -1101,11 +1108,13 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
     stopEffects = function()
         previewFrame = nil
         toastEntries = {}
+        if not available or not manuallyOpen then borderEntry = nil end
         attachedButton:SetScript("OnUpdate", nil)
-        toast:Hide()
-        clearToastRows(1)
+        -- Give the border a visible target before hiding the notification when opening its history.
         window:SetAlpha(1)
         window:SetShown(defaultWindowShown())
+        toast:Hide()
+        clearToastRows(1)
         if updateIdleTimer then updateIdleTimer() end
         updateBackground()
     end
@@ -1150,6 +1159,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
             channel.deleteWhisper()
             return
         end
+        if value == "minimized" then borderEntry = nil end
         stopEffects()
         local previous = state
         state, layout.state = value, value
@@ -1237,6 +1247,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
             historyKey, scrollbackLoaded = key, false
             if switchedGuild then
                 history, previousEntry, unread = {}, nil, false
+                borderEntry = nil
                 messages:Clear()
                 shared.remove(stackRow)
                 stopEffects()
@@ -1352,20 +1363,25 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
             end
             return
         end
-        if manuallyOpen then return end
-        if state == "docked" and adjusting then unread = true; return end
-        unread = true
-        if previewFrame == window or options.hiddenMessageMode == "window" then
-            startPreview(window)
-            window:Show()
-            messages:ScrollToBottom()
-            unread = false
-        elseif options.hiddenMessageMode == "notification" then
-            startPreview(toast)
-            if #toastEntries == HISTORY_LIMIT then table.remove(toastEntries, 1) end
-            toastEntries[#toastEntries + 1] = entry
-            renderToast()
+        if not manuallyOpen then
+            unread = true
+            if state == "docked" and adjusting then return end
+            if previewFrame == window or options.hiddenMessageMode == "window" then
+                startPreview(window)
+                window:Show()
+                messages:ScrollToBottom()
+                unread = false
+            elseif options.hiddenMessageMode == "notification" then
+                startPreview(toast)
+                if #toastEntries == HISTORY_LIMIT then table.remove(toastEntries, 1) end
+                toastEntries[#toastEntries + 1] = entry
+                renderToast()
+            else
+                return
+            end
         end
+        borderEntry = entry
+        updateBackground()
     end
 
     -- Feedback is not conversation activity and is never written to SavedVariables.
@@ -1455,7 +1471,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
         if not channel.sessionOnly then entry.persisted = scrollback.record(channel.settingsKey, key, entry) end
         appendHistory(entry)
         local quiet = channel.passive or chatType == "RAID_WARNING" or (chatType == "COMBAT_XP_GAIN" and not options.experiencePreviews)
-        if not quiet then showNewEntry(entry) end
+        if manuallyOpen or not quiet then showNewEntry(entry) end
     end
     window:SetScript("OnEvent", function(_, ...) receiveMessage(...) end)
 
@@ -1467,6 +1483,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
             if offset and messages.SetScrollOffset then messages:SetScrollOffset(offset) end
         end
         if #toastEntries > 0 then renderToast() end
+        if borderEntry then updateBackground() end
     end
 
     local function stackChrome(composerVisible)
@@ -1538,6 +1555,9 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
         isAvailable = function() return available end,
         refreshAvailability = channel.isAvailable and refreshAvailability,
         refreshFilters = function()
+            if borderEntry and not allows(borderEntry.chatType, borderEntry.channelFilter, borderEntry.routine) then
+                borderEntry = nil
+            end
             stopEffects()
             shared.remove(stackRow)
             refreshHistory()

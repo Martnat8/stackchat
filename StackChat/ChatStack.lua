@@ -1,6 +1,7 @@
 local _, addon = ...
 
 local GAP, BORDER, TRANSITION = 8, 6, 0.2
+local CHAT_BORDER_PIXELS, CHAT_BORDER_DRAW_SECONDS = 2, 0.16
 local DEFAULT_WIDTH, DEFAULT_MAX_HEIGHT = 360, 460
 local PINS = {
     top = { point = "TOPLEFT", fraction = 0, offset = -100, resize = -1 },
@@ -10,6 +11,75 @@ local PINS = {
 local function number(value, fallback)
     if type(value) == "number" and value > -math.huge and value < math.huge then return value end
     return fallback
+end
+
+function addon.CreateChatBorder()
+    local frame, target, edges, elapsed
+
+    local function draw()
+        if not elapsed then return end
+        local width, height = frame:GetWidth(), frame:GetHeight()
+        local thickness = CHAT_BORDER_PIXELS
+        if PixelUtil and PixelUtil.GetPixelToUIUnitFactor then
+            thickness = thickness * PixelUtil.GetPixelToUIUnitFactor() / frame:GetEffectiveScale()
+        end
+        thickness = math.min(thickness, width / 2, height / 2)
+        edges[2]:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, -thickness)
+        edges[3]:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -thickness, 0)
+        edges[4]:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 0, thickness)
+
+        -- Each corner belongs to one edge so it has the same opacity as the rest of the border.
+        local lengths = { width, height - thickness, width - thickness, height - 2 * thickness }
+        local distance = (2 * width + 2 * height - 4 * thickness) * (elapsed / CHAT_BORDER_DRAW_SECONDS)
+        for index, edge in ipairs(edges) do
+            local length = math.min(lengths[index], distance)
+            local shown = thickness > 0 and length > 0
+            if shown then
+                if index % 2 == 1 then edge:SetSize(length, thickness) else edge:SetSize(thickness, length) end
+            end
+            edge:SetShown(shown)
+            distance = math.max(0, distance - lengths[index])
+        end
+    end
+
+    local function advance(_, delta)
+        elapsed = math.min(CHAT_BORDER_DRAW_SECONDS, elapsed + delta)
+        draw()
+        if elapsed == CHAT_BORDER_DRAW_SECONDS then frame:SetScript("OnUpdate", nil) end
+    end
+
+    return function(content, r, g, b)
+        if not content then
+            if frame then
+                elapsed = nil
+                frame:Hide()
+                frame:SetScript("OnUpdate", nil)
+            end
+            return
+        end
+        if not frame then
+            frame = CreateFrame("Frame", nil, content)
+            frame:Hide()
+            edges = {}
+            for i = 1, 4 do edges[i] = frame:CreateTexture(nil, "OVERLAY") end
+            edges[1]:SetPoint("TOPLEFT")
+            frame:SetScript("OnSizeChanged", draw)
+        end
+        if target ~= content then
+            target = content
+            frame:SetParent(content)
+            frame:ClearAllPoints()
+            frame:SetAllPoints(content)
+            frame:SetFrameLevel(content:GetFrameLevel() + 1)
+        end
+        for _, edge in ipairs(edges) do edge:SetColorTexture(r, g, b, 1) end
+        if not elapsed then
+            elapsed = 0
+            frame:SetScript("OnUpdate", advance)
+        end
+        draw()
+        frame:Show()
+    end
 end
 
 function addon.CreateChatStack(saved, minWidth)
