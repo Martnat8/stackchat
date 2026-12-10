@@ -859,7 +859,7 @@ do
     PixelUtil, ChatTypeInfo.SAY, ChatTypeInfo.YELL, ChatTypeInfo.LOOT, ChatTypeInfo.SYSTEM = oldPixels, oldSay, oldYell, oldLoot, oldSystem
 end
 
--- The settings page previews and saves both sliders, including a square corner radius of zero.
+-- The settings page previews and saves the easing and both sliders.
 do
     local config = { global = { chatBorderSpeed = 1.12 } }
     local panel
@@ -869,16 +869,18 @@ do
         return register(category, candidate, title)
     end
     initialize(config)
-    local sliders, sample = {}
+    local sliders, sample, easing = {}
     for _, f in ipairs(frames) do
         if f.parent == panel and f.kind == 'Slider' then sliders[#sliders + 1] = f end
+        if f.parent == panel and f.kind == 'DropdownButton' then easing = f end
         if f.parent == panel and f.parts[1] and f.parts[1]:GetText() == 'Guild' then sample = f end
     end
     local function hasText(text)
         for _, part in ipairs(panel.parts) do if part:GetText() == text then return true end end
     end
     local speed, radius = unpack(sliders)
-    assert(speed.minValue == .25 and speed.maxValue == .75 and speed.valueStep == .01)
+    assert(easing:GetText() == 'Ease in and out' and config.global.chatBorderEasing == 'ease-in-out')
+    assert(speed.minValue == .05 and speed.maxValue == .75 and speed.valueStep == .01)
     assert(speed.value == .75 and hasText('0.75×'), 'a saved speed above the new maximum must be clamped')
     assert(radius.value == 8 and radius.minValue == 0 and radius.maxValue == 24 and hasText('8 px'))
     panel:fire('OnShow')
@@ -889,6 +891,9 @@ do
     background:SetSize(310, 62)
     outline:SetSize(310, 62)
     local top, topLeft = outline.parts[1], outline.parts[5]
+    speed:SetValue(.05)
+    outline:fire('OnUpdate', .22)
+    assert(hasText('0.05×') and top:GetWidth() < 20 and outline.scripts.OnUpdate)
     speed:SetValue(.31)
     assert(hasText('0.31×'))
     speed:SetValue(.32)
@@ -908,12 +913,20 @@ do
     assert(background.parts[4]:GetWidth() == 12, 'the preview background uses the same radius as the outline')
     radius:SetValue(0)
     assert(not topLeft:IsShown() and top:GetWidth() == 310 and hasText('0 px'))
-    speed:SetValue(.57)
+    easing.choices['ease-out']('ease-out')
+    assert(not top:IsShown() and outline.scripts.OnUpdate, 'changing easing must replay the outline')
+    outline:fire('OnUpdate', .16 / .75 / 4)
+    assert(top:GetWidth() == 310 and math.abs(outline.parts[3]:GetWidth() - 55.5) < .00001,
+        'ease-out must draw 57.8125% of the outline in the first quarter of its duration')
+    speed:SetValue(.05)
     panel:fire('OnHide')
     assert(not outline:IsShown())
     initialize(config)
-    assert(hasText('0.57×') and hasText('0 px') and math.abs(config.global.chatBorderSpeed - .57) < .000001)
-    assert(config.global.chatBorderRadius == 0)
+    assert(hasText('0.05×') and hasText('0 px') and config.global.chatBorderSpeed == .05)
+    assert(config.global.chatBorderRadius == 0 and config.global.chatBorderEasing == 'ease-out')
+    for _, f in ipairs(frames) do
+        if f.parent == panel and f.kind == 'DropdownButton' then assert(f:GetText() == 'Ease out') end
+    end
     Settings.RegisterCanvasLayoutSubcategory = register
 end
 

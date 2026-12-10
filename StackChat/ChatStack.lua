@@ -15,6 +15,7 @@ local function number(value, fallback)
 end
 
 local function easeInOut(t) return t * t * (3 - 2 * t) end
+local function easeOut(t) return 1 - (1 - t)^3 end
 
 local CORNER_ATLAS = "Interface\\AddOns\\StackChat\\ChatCorners.tga"
 local ATLAS_SIZE, TILE_SIZE, CORNER_STEPS = 512, 32, 8
@@ -72,7 +73,7 @@ function addon.CreateChatBox(owner, options, opacity)
     center:SetColorTexture(0, 0, 0, 1)
     local upper, lower, fillCorners
     local content, topAnchor, bottomAnchor, topInset, bottomInset
-    local outline, edges, strokeCorners, glint, progress
+    local outline, edges, strokeCorners, glint, progress, ease
 
     local function geometry(frame)
         local width, height = frame:GetWidth(), frame:GetHeight()
@@ -126,7 +127,7 @@ function addon.CreateChatBox(owner, options, opacity)
             offsetsX, offsetsY = { 0, 0, -thickness, 0 }, { 0, -thickness, 0, thickness }
         end
         local distance = progress == 1 and math.huge or
-            (lengths[1] + lengths[2] + lengths[3] + lengths[4] + 4 * arc) * easeInOut(progress)
+            (lengths[1] + lengths[2] + lengths[3] + lengths[4] + 4 * arc) * ease(progress)
         local glintAlpha = math.min(1, progress / 0.12, (1 - progress) / 0.18)
         local glintX, glintY
         for i, edge in ipairs(edges) do
@@ -226,6 +227,7 @@ function addon.CreateChatBox(owner, options, opacity)
         end
         glint:SetVertexColor(0.55 + 0.45 * r, 0.55 + 0.45 * g, 0.55 + 0.45 * b)
         if not progress then
+            ease = options.chatBorderEasing == "ease-out" and easeOut or easeInOut
             progress = 0
             outline:SetScript("OnUpdate", advance)
         end

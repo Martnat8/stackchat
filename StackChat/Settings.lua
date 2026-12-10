@@ -4,12 +4,13 @@ addon.DEFAULT_WINDOW_SECONDS = 10
 local VISIBILITY_TIMEOUTS = {
     { "2s", 2 }, { "5s", 5 }, { "10s", 10 }, { "30s", 30 }, { "1m", 60 }, { "2m", 120 },
 }
-local MIN_BORDER_SPEED, MAX_BORDER_SPEED, BORDER_SPEED_STEP = 0.25, 0.75, 0.01
+local MIN_BORDER_SPEED, MAX_BORDER_SPEED, BORDER_SPEED_STEP = 0.05, 0.75, 0.01
 local MAX_BORDER_RADIUS = 24
 
 local function sliderValue(value, fallback, minimum, maximum, step)
     if type(value) ~= "number" or not (value > -math.huge and value < math.huge) then return fallback end
     value = math.max(minimum, math.min(maximum, value))
+    if value == minimum or value == maximum then return value end
     return minimum + math.floor((value - minimum) / step + 0.5) * step
 end
 
@@ -17,6 +18,7 @@ function addon.InitializeChatBorderSettings(options)
     options.chatBorderSpeed = sliderValue(options.chatBorderSpeed, MAX_BORDER_SPEED,
         MIN_BORDER_SPEED, MAX_BORDER_SPEED, BORDER_SPEED_STEP)
     options.chatBorderRadius = sliderValue(options.chatBorderRadius, 8, 0, MAX_BORDER_RADIUS, 1)
+    if options.chatBorderEasing ~= "ease-out" then options.chatBorderEasing = "ease-in-out" end
 end
 
 function addon.NormalizeVisibilityTimeout(seconds)
@@ -246,7 +248,13 @@ function addon.RegisterChatBorderSettings(category, options, refreshChatBoxes)
         return slider
     end
 
-    local speed = addSlider(title, "Draw speed", "chatBorderSpeed", MIN_BORDER_SPEED, MAX_BORDER_SPEED,
+    local easing = addDropdown(panel, title, "Draw easing", {
+        { "Ease in and out", "ease-in-out" }, { "Ease out", "ease-out" },
+    }, function() return options.chatBorderEasing end, function(value)
+        options.chatBorderEasing = value
+        replay()
+    end)
+    local speed = addSlider(easing, "Draw speed", "chatBorderSpeed", MIN_BORDER_SPEED, MAX_BORDER_SPEED,
         BORDER_SPEED_STEP, "%.2f×", replay)
     local radius = addSlider(speed, "Corner radius", "chatBorderRadius", 0, MAX_BORDER_RADIUS, 1, "%d px", function()
         preview:RefreshShape()
