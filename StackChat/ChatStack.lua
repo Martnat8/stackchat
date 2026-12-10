@@ -2,6 +2,7 @@ local _, addon = ...
 
 local GAP, BORDER, TRANSITION = 8, 6, 0.2
 local CHAT_BORDER_PIXELS, CHAT_BORDER_DRAW_SECONDS = 2, 0.16
+local GLINT_PIXELS, GLINT_TILE_PIXELS = 12, 24
 local DEFAULT_WIDTH, DEFAULT_MAX_HEIGHT = 360, 460
 local PINS = {
     top = { point = "TOPLEFT", fraction = 0, offset = -100, resize = -1 },
@@ -13,9 +14,13 @@ local function number(value, fallback)
     return fallback
 end
 
+local function easeInOut(t) return t * t * (3 - 2 * t) end
+
 local CORNER_ATLAS = "Interface\\AddOns\\StackChat\\ChatCorners.tga"
 local ATLAS_SIZE, TILE_SIZE, CORNER_STEPS = 512, 32, 8
 local CORNER_POINTS = { "TOPLEFT", "TOPRIGHT", "BOTTOMRIGHT", "BOTTOMLEFT" }
+local CORNER_OFFSETS = { {0, 0}, {1, 0}, {1, 1}, {0, 1} }
+local EDGE_DIRECTIONS = { {1, 0}, {0, 1}, {-1, 0}, {0, -1} }
 -- Source corner order is top left, bottom left, top right, bottom right.
 local CORNER_ROTATIONS = { {1, 2, 3, 4}, {2, 4, 1, 3}, {4, 3, 2, 1}, {3, 1, 4, 2} }
 
@@ -31,12 +36,16 @@ local function createCorners(frame, layer)
     return corners
 end
 
-local function setCorner(texture, index, pixels, radius, step)
-    local tile = (pixels - 1) * (CORNER_STEPS + 1) + step
+local function atlasCoordinates(tile, pixels)
     local columns = ATLAS_SIZE / TILE_SIZE
     local x = (tile % columns) * TILE_SIZE + 1
     local y = math.floor(tile / columns) * TILE_SIZE + 1
-    local l, t, r, b = x / ATLAS_SIZE, y / ATLAS_SIZE, (x + pixels) / ATLAS_SIZE, (y + pixels) / ATLAS_SIZE
+    return x / ATLAS_SIZE, (x + pixels) / ATLAS_SIZE, y / ATLAS_SIZE, (y + pixels) / ATLAS_SIZE
+end
+
+local function setCorner(texture, index, pixels, radius, step)
+    local tile = (pixels - 1) * (CORNER_STEPS + 1) + step
+    local l, r, t, b = atlasCoordinates(tile, pixels)
     local u, v = {l, l, r, r}, {t, b, t, b}
     local topLeft, bottomLeft, topRight, bottomRight = unpack(CORNER_ROTATIONS[index])
     texture:SetTexCoord(u[topLeft], v[topLeft], u[bottomLeft], v[bottomLeft],
@@ -63,7 +72,7 @@ function addon.CreateChatBox(owner, options, opacity)
     center:SetColorTexture(0, 0, 0, 1)
     local upper, lower, fillCorners
     local content, topAnchor, bottomAnchor, topInset, bottomInset
-    local outline, edges, strokeCorners, progress
+    local outline, edges, strokeCorners, glint, progress
 
     local function geometry(frame)
         local width, height = frame:GetWidth(), frame:GetHeight()
@@ -73,7 +82,7 @@ function addon.CreateChatBox(owner, options, opacity)
         end
         local halfSize = math.min(width, height) / 2
         local pixels = math.min(options.chatBorderRadius, math.floor(halfSize / pixel))
-        return width, height, pixels, pixels * pixel, math.min(CHAT_BORDER_PIXELS * pixel, halfSize)
+        return width, height, pixels, pixels * pixel, math.min(CHAT_BORDER_PIXELS * pixel, halfSize), pixel
     end
 
     local function drawBackground()
@@ -101,27 +110,44 @@ function addon.CreateChatBox(owner, options, opacity)
 
     local function drawOutline()
         if not progress then return end
-        local width, height, pixels, radius, thickness = geometry(outline)
-        local lengths, offsetsX, offsetsY, arc
+        local width, height, pixels, radius, thickness, pixel = geometry(outline)
+        local lengths, offsetsX, offsetsY
+        local arc, arcRadius = 0, 0
         if pixels > 0 then
             thickness = math.min(thickness, radius)
             local horizontal, vertical = width - 2 * radius, height - 2 * radius
             lengths = { horizontal, vertical, horizontal, vertical }
             offsetsX, offsetsY = { radius, 0, -radius, 0 }, { 0, -radius, 0, radius }
-            arc = math.pi / 2 * (radius - thickness / 2)
+            arcRadius = radius - thickness / 2
+            arc = math.pi / 2 * arcRadius
         else
             -- Assign each square corner to one edge to keep the fade uniform.
             lengths = { width, height - thickness, width - thickness, height - 2 * thickness }
             offsetsX, offsetsY = { 0, 0, -thickness, 0 }, { 0, -thickness, 0, thickness }
-            arc = 0
         end
         local distance = progress == 1 and math.huge or
-            (lengths[1] + lengths[2] + lengths[3] + lengths[4] + 4 * arc) * progress
+            (lengths[1] + lengths[2] + lengths[3] + lengths[4] + 4 * arc) * easeInOut(progress)
+        local glintAlpha = math.min(1, progress / 0.12, (1 - progress) / 0.18)
+        local glintX, glintY
         for i, edge in ipairs(edges) do
             local drawn = math.min(lengths[i], distance)
             local horizontal = i % 2 == 1
             setRectangle(edge, outline, CORNER_POINTS[i], offsetsX[i], offsetsY[i],
                 horizontal and drawn or thickness, horizontal and thickness or drawn)
+            if glintAlpha > 0 and thickness > 0 and not glintX and distance <= lengths[i] + arc then
+                local dx, dy = unpack(EDGE_DIRECTIONS[i])
+                local startX, startY = unpack(CORNER_OFFSETS[i])
+                local x, y = startX * width + offsetsX[i], startY * height - offsetsY[i]
+                local forward, inward = drawn, thickness / 2
+                if distance > drawn then
+                    -- Continue along the curve from the tangent at the end of this edge.
+                    local angle = (distance - drawn) / arcRadius
+                    forward = forward + arcRadius * math.sin(angle)
+                    inward = inward + arcRadius * (1 - math.cos(angle))
+                end
+                glintX = x + dx * forward - dy * inward
+                glintY = y + dy * forward + dx * inward
+            end
             distance = math.max(0, distance - lengths[i])
             local nextCorner = i % 4 + 1
             local corner = strokeCorners[nextCorner]
@@ -133,6 +159,13 @@ function addon.CreateChatBox(owner, options, opacity)
             end
             distance = math.max(0, distance - arc)
         end
+        if glintX then
+            local size = GLINT_PIXELS * pixel
+            glint:SetPoint("CENTER", outline, "TOPLEFT", glintX, -glintY)
+            glint:SetSize(size, size)
+            glint:SetAlpha(glintAlpha)
+        end
+        glint:SetShown(glintX ~= nil)
     end
 
     local function advance(_, delta)
@@ -182,12 +215,16 @@ function addon.CreateChatBox(owner, options, opacity)
             edges = {}
             for i = 1, 4 do edges[i] = outline:CreateTexture(nil, "OVERLAY") end
             strokeCorners = createCorners(outline, "OVERLAY")
+            glint = outline:CreateTexture(nil, "OVERLAY", nil, 1)
+            glint:SetTexture(CORNER_ATLAS)
+            glint:SetTexCoord(atlasCoordinates((ATLAS_SIZE / TILE_SIZE)^2 - 1, GLINT_TILE_PIXELS))
             outline:SetScript("OnSizeChanged", drawOutline)
         end
         for i, edge in ipairs(edges) do
             edge:SetColorTexture(r, g, b, 1)
             strokeCorners[i]:SetVertexColor(r, g, b)
         end
+        glint:SetVertexColor(0.55 + 0.45 * r, 0.55 + 0.45 * g, 0.55 + 0.45 * b)
         if not progress then
             progress = 0
             outline:SetScript("OnUpdate", advance)
@@ -514,7 +551,7 @@ function addon.CreateChatStack(saved, minWidth)
         if transition then
             transition.elapsed = transition.elapsed + elapsed
             local t = math.min(1, transition.elapsed / TRANSITION)
-            apply(t * t * (3 - 2 * t))
+            apply(easeInOut(t))
         end
     end)
 

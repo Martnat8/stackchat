@@ -779,13 +779,14 @@ do
     end
     local function outlineFor(content)
         for _, f in ipairs(frames) do
-            if f.parent == content and #f.parts == 8 and f.parts[1].kind == 'Texture' then
+            if f.parent == content and #f.parts == 9 and f.parts[1].kind == 'Texture' then
                 return f
             end
         end
     end
     local function checkColor(outline, color)
-        for i, edge in ipairs(outline.parts) do
+        for i = 1, 8 do
+            local edge = outline.parts[i]
             local fill = i <= 4 and edge.fill or edge.vertexColor
             assert(fill[1] == color.r and fill[2] == color.g and fill[3] == color.b)
         end
@@ -802,19 +803,26 @@ do
         'the outline uses the same rectangle as the message and the title row')
     outline:SetSize(80, 40) -- Model the size inherited from the anchored preview.
     local top, right, bottom, left = unpack(outline.parts)
-    assert(not top:IsShown() and not right:IsShown(), 'the outline starts empty')
-    outline:fire('OnUpdate', .025)
-    assert(top:IsShown() and top:GetWidth() < 80 and top:GetHeight() == 1 and top.points.TOPLEFT,
+    local glint = outline.parts[9]
+    local duration = .16 / .75
+    assert(not top:IsShown() and not right:IsShown() and not glint:IsShown(), 'the outline starts empty')
+    outline:fire('OnUpdate', duration * .25)
+    assert(top:IsShown() and top:GetWidth() == 36.875 and top:GetHeight() == 1 and top.points.TOPLEFT,
         'the trace starts at the top left with a two-pixel thickness')
     assert(not right:IsShown() and not bottom:IsShown() and not left:IsShown())
-    outline:fire('OnUpdate', .055)
+    assert(glint:IsShown() and glint.points.CENTER[3] == top:GetWidth() and glint.points.CENTER[4] == -.5)
+    assert(glint.vertexColor[1] > ChatTypeInfo.SAY.r and glint.vertexColor[2] > ChatTypeInfo.SAY.g)
+    outline:fire('OnUpdate', duration * .15)
     assert(top:GetWidth() == 80 and right:IsShown() and right:GetHeight() < 39 and not bottom:IsShown())
-    outline:fire('OnUpdate', .055)
+    assert(glint.points.CENTER[3] == 79.5, 'the highlight must follow the right edge')
+    outline:fire('OnUpdate', duration * .2)
     assert(right:GetHeight() == 39 and bottom:IsShown() and bottom:GetWidth() < 79 and not left:IsShown())
-    outline:fire('OnUpdate', .06)
+    outline:fire('OnUpdate', duration * .3)
     assert(bottom:GetWidth() == 79 and left:IsShown() and left:GetHeight() < 38)
-    outline:fire('OnUpdate', .025)
+    assert(glint:IsShown() and glint:GetAlpha() < 1, 'the highlight fades toward the end of the draw')
+    outline:fire('OnUpdate', duration * .15)
     assert(left:GetHeight() == 38 and not outline.scripts.OnUpdate, 'the border stays complete without a per-frame update')
+    assert(not glint:IsShown())
     checkColor(outline, ChatTypeInfo.SAY)
     button:fire('OnUpdate', 3)
     assert(preview:GetAlpha() == .5 and top:GetEffectiveAlpha() == .5, 'the border fades with the preview')
@@ -875,7 +883,7 @@ do
     assert(radius.value == 8 and radius.minValue == 0 and radius.maxValue == 24 and hasText('8 px'))
     panel:fire('OnShow')
     local outline
-    for _, f in ipairs(frames) do if f.parent == sample and #f.parts == 8 then outline = f end end
+    for _, f in ipairs(frames) do if f.parent == sample and #f.parts == 9 then outline = f end end
     local background = containerBackground(sample)
     assert(outline and outline.allPoints == background)
     background:SetSize(310, 62)
@@ -887,6 +895,11 @@ do
     outline:fire('OnUpdate', .16)
     assert(top:GetWidth() < 294 and outline.scripts.OnUpdate and hasText('0.32×'))
     speed:SetValue(.75)
+    outline:fire('OnUpdate', .16 * .443 / .75)
+    local cornerGlint, topRight = outline.parts[9], outline.parts[6]
+    local point = cornerGlint.points.CENTER
+    assert(cornerGlint:IsShown() and topRight:IsShown() and point[3] > 302 and point[3] < 309
+        and point[4] < -1 and point[4] > -8, 'the highlight follows the rounded corner')
     outline:fire('OnUpdate', .22)
     assert(top:GetWidth() == 294 and topLeft:IsShown() and topLeft:GetWidth() == 8 and not outline.scripts.OnUpdate)
     assert(topLeft.texture:find('ChatCorners.tga', 1, true) and topLeft.texCoord)
