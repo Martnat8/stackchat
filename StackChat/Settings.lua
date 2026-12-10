@@ -4,6 +4,19 @@ addon.DEFAULT_WINDOW_SECONDS = 10
 local VISIBILITY_TIMEOUTS = {
     { "2s", 2 }, { "5s", 5 }, { "10s", 10 }, { "30s", 30 }, { "1m", 60 }, { "2m", 120 },
 }
+local MIN_BORDER_SPEED, MAX_BORDER_SPEED, BORDER_SPEED_STEP = 0.25, 4, 0.25
+local MAX_BORDER_RADIUS = 24
+
+local function sliderValue(value, fallback, minimum, maximum, step)
+    if type(value) ~= "number" or not (value > -math.huge and value < math.huge) then return fallback end
+    value = math.max(minimum, math.min(maximum, value))
+    return minimum + math.floor((value - minimum) / step + 0.5) * step
+end
+
+function addon.InitializeChatBorderSettings(options)
+    options.chatBorderSpeed = sliderValue(options.chatBorderSpeed, 1, MIN_BORDER_SPEED, MAX_BORDER_SPEED, BORDER_SPEED_STEP)
+    options.chatBorderRadius = sliderValue(options.chatBorderRadius, 8, 0, MAX_BORDER_RADIUS, 1)
+end
 
 function addon.NormalizeVisibilityTimeout(seconds)
     if type(seconds) ~= "number" or not (seconds > -math.huge and seconds < math.huge) then return end
@@ -188,6 +201,62 @@ function addon.RegisterChannelPinSettings(category, buildMenu)
     dropdown:SetupMenu(buildMenu)
     Settings.RegisterCanvasLayoutSubcategory(category, panel, "Pinned channels")
 end
+
+function addon.RegisterChatBorderSettings(category, options, refreshChatBoxes)
+    local panel, title = createPanel("Chat Border")
+    local sample = CreateFrame("Frame", nil, panel)
+    local preview = addon.CreateChatBox(sample, options, 0.55)
+    sample:SetSize(310, 62)
+    preview:SetBounds(sample, sample, sample)
+    preview:SetOpacity(1)
+    local sampleTitle = sample:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    sampleTitle:SetPoint("TOPLEFT", 12, -10)
+    sampleTitle:SetText("Guild")
+    local message = sample:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    message:SetPoint("TOPLEFT", sampleTitle, "BOTTOMLEFT", 0, -8)
+    message:SetText("Example chat message")
+    message:SetTextColor(0.35, 0.9, 0.45)
+    local function replay()
+        preview:ClearBorder()
+        preview:ShowBorder(0.35, 0.9, 0.45)
+    end
+
+    local function addSlider(anchor, label, key, minimum, maximum, step, format, apply)
+        local caption = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        caption:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -18)
+        caption:SetText(label)
+        local valueText = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+        valueText:SetPoint("LEFT", caption, "RIGHT", 12, 0)
+        valueText:SetText(format:format(options[key]))
+        local slider = CreateFrame("Slider", nil, panel, "UISliderTemplate")
+        slider:SetPoint("TOPLEFT", caption, "BOTTOMLEFT", 0, -8)
+        slider:SetSize(260, 16)
+        slider:SetMinMaxValues(minimum, maximum)
+        slider:SetValueStep(step)
+        slider:SetObeyStepOnDrag(true)
+        slider:SetValue(options[key])
+        slider:SetScript("OnValueChanged", function(_, value)
+            value = sliderValue(value, options[key], minimum, maximum, step)
+            if value == options[key] then return end
+            options[key] = value
+            valueText:SetText(format:format(value))
+            apply()
+        end)
+        return slider
+    end
+
+    local speed = addSlider(title, "Draw speed", "chatBorderSpeed", MIN_BORDER_SPEED, MAX_BORDER_SPEED,
+        BORDER_SPEED_STEP, "%g×", replay)
+    local radius = addSlider(speed, "Corner radius", "chatBorderRadius", 0, MAX_BORDER_RADIUS, 1, "%d px", function()
+        preview:RefreshShape()
+        refreshChatBoxes()
+    end)
+    sample:SetPoint("TOPLEFT", radius, "BOTTOMLEFT", 0, -24)
+    panel:SetScript("OnShow", replay)
+    panel:SetScript("OnHide", function() preview:ClearBorder() end)
+    Settings.RegisterCanvasLayoutSubcategory(category, panel, "Chat Border")
+end
+
 function addon.RegisterSettings(parentCategory, channelTitle, options, controls, channel)
     channel = channel or {}
     local panel, title = createPanel(channelTitle)

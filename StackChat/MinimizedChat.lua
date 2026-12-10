@@ -119,9 +119,7 @@ function addon.CreateMinimizedChat(stack, global, padding, formatDate)
     local host = CreateFrame("Frame", nil, UIParent)
     local toast = CreateFrame("Frame", nil, host)
     toast:SetAllPoints()
-    local background = host:CreateTexture(nil, "BACKGROUND")
-    background:SetColorTexture(0, 0, 0, 1)
-    background:SetAlpha(0)
+    local box = addon.CreateChatBox(host, global, CHAT_BACKGROUND_ALPHA)
     local text = toast:CreateFontString(nil, "ARTWORK", "ChatFontNormal")
     local sourceTitle = toast:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
     sourceTitle:SetPoint("TOPLEFT", toast, "TOPLEFT", padding, -padding)
@@ -147,6 +145,7 @@ function addon.CreateMinimizedChat(stack, global, padding, formatDate)
 
     local inputHost = CreateFrame("Frame", nil, UIParent)
     local shared = { input = addon.CreateSharedChatInput(inputHost) }
+    shared.refreshBox = box.RefreshShape
     local label = inputHost:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
     label:SetWidth(INPUT_LABEL_WIDTH - INPUT_GAP)
     label:SetHeight(26)
@@ -241,21 +240,18 @@ function addon.CreateMinimizedChat(stack, global, padding, formatDate)
         title:SetPoint(right and "RIGHT" or "LEFT", dropdown, right and "LEFT" or "RIGHT", right and -TITLE_GAP or TITLE_GAP, 0)
 
         local below = global.buttonCorner:sub(1, 5) == "BELOW"
-        background:ClearAllPoints()
-        background:SetPoint("TOPLEFT", below and host or header, "TOPLEFT")
-        background:SetPoint("BOTTOMRIGHT", below and header or host, "BOTTOMRIGHT")
+        box:SetBounds(toast, below and host or header, below and header or host)
     end
     shared.placeButton()
 
     local titleR, titleG, titleB = title:GetTextColor()
     local queue, first, last = {}, 1, 0
     local current, shownAt, fadeInAt, fadeStart
-    local setBorder = addon.CreateChatBorder()
     addon.EnableChatLinks(toast, function() return current and current.owner.printSystem end)
     local lastArrival, recentGap, olderGap, arrivalInterval
     local function setOpacity(alpha)
         toast:SetAlpha(alpha)
-        background:SetAlpha(alpha * CHAT_BACKGROUND_ALPHA)
+        box:SetOpacity(alpha)
     end
     local function showNext(now)
         local previous = current
@@ -264,7 +260,7 @@ function addon.CreateMinimizedChat(stack, global, padding, formatDate)
         if not current then
             first, last = 1, 0
             setOpacity(0)
-            setBorder()
+            box:ClearBorder()
             toast:Hide()
             title:SetTextColor(titleR, titleG, titleB)
         else
@@ -297,7 +293,7 @@ function addon.CreateMinimizedChat(stack, global, padding, formatDate)
             metrics:SetText(message)
             text:SetText(message)
             text:SetTextColor(r, g, b)
-            setBorder(toast, r, g, b)
+            box:ShowBorder(r, g, b)
         else
             text:SetText("")
         end

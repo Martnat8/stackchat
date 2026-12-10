@@ -100,6 +100,12 @@ local function widget(kind, name, parent)
     end
     function f:SetWidth(w) self.w = w end
     function f:SetHeight(h) self.h = h end
+    function f:SetMinMaxValues(minimum, maximum) self.minValue, self.maxValue = minimum, maximum end
+    function f:SetValue(value)
+        if rawget(self, 'value') == value then return end
+        self.value = value
+        self:fire('OnValueChanged', value)
+    end
     function f:GetWidth() return self.w end
     function f:GetHeight() return self.h end
     function f:GetStringWidth() return #self.text * 7 end
@@ -135,6 +141,8 @@ local function widget(kind, name, parent)
     function f:GetPushedTexture() return buttonTexture(self, 'pushedTexture') end
     function f:GetHighlightTexture() return buttonTexture(self, 'highlightTexture') end
     function f:SetColorTexture(...) self.fill = {...} end
+    function f:SetVertexColor(...) self.vertexColor = {...} end
+    function f:SetTexCoord(...) self.texCoord = {...} end
     function f:SetText(t) self.text = t end
     function f:GetText() return self.text end
     function f:GetTextColor() return unpack(rawget(self, 'color') or { 1, .8, .4 }) end
@@ -410,9 +418,11 @@ end
 local toastText, toastTitle = toast.parts[1], toast.parts[2]
 local function channel(chat, text, id) chat:fire('OnEvent', 'CHAT_MSG_CHANNEL', text, 'Sender', nil,nil,nil,nil,id,7) end
 local function containerBackground(host)
-    local fill = assert(host.parts[1])
-    assert(fill.kind == 'Texture' and table.concat(fill.fill, ',') == '0,0,0,1')
-    return fill
+    for _, f in ipairs(frames) do
+        local fill = f.parts[1] and rawget(f.parts[1], 'fill')
+        if f.parent == host and fill and table.concat(fill, ',') == '0,0,0,1' then return f end
+    end
+    error('missing chat backdrop')
 end
 for _, button in ipairs({lb, gb, tb, dropdown}) do
     assert(#button.parts == 1 and button.parts[1].texture, 'chat buttons should only render an icon')
@@ -527,7 +537,7 @@ local grip, titleHandle = child(general, 'Button'), child(gb, 'Frame')
 local generalInput = child(chatHost, 'EditBox')
 local floatingToast
 for _, frame in ipairs(frames) do
-    if frame.parent == chatHost and frame.kind == 'Frame' and frame ~= general then floatingToast = frame end
+    if frame.parent == chatHost and frame.hyperlinks == true then floatingToast = frame end
 end
 assert(db.generalChat.state == 'floating' and general.shown and gb:IsVisible() and titleHandle:IsVisible())
 assert(general.allPoints == chatHost and gb.parent == chatHost and gb.points.TOPLEFT[1] == chatHost and grip:IsVisible())
@@ -757,7 +767,7 @@ do
     PixelUtil = { GetPixelToUIUnitFactor = function() return .5 end }
     ChatTypeInfo.SAY, ChatTypeInfo.YELL = { r = .2, g = .4, b = .6 }, { r = .8, g = .3, b = .1 }
     ChatTypeInfo.LOOT, ChatTypeInfo.SYSTEM = { r = .2, g = .8, b = .3 }, { r = 1, g = .8, b = 0 }
-    initialize({ settings = { windowSeconds = 2 } })
+    initialize({ global = { chatBorderRadius = 0 }, settings = { windowSeconds = 2 } })
     local localWindow, lootWindow, systemWindow, sharedToast
     for _, f in ipairs(frames) do
         if f.events.CHAT_MSG_SAY then localWindow = f end
@@ -768,14 +778,14 @@ do
     end
     local function outlineFor(content)
         for _, f in ipairs(frames) do
-            if f.parent == content and f.allPoints == content and #f.parts == 4 and f.parts[1].kind == 'Texture' then
+            if f.parent == content and #f.parts == 8 and f.parts[1].kind == 'Texture' then
                 return f
             end
         end
     end
     local function checkColor(outline, color)
-        for _, edge in ipairs(outline.parts) do
-            local fill = edge.fill
+        for i, edge in ipairs(outline.parts) do
+            local fill = i <= 4 and edge.fill or edge.vertexColor
             assert(fill[1] == color.r and fill[2] == color.g and fill[3] == color.b)
         end
     end
@@ -786,6 +796,9 @@ do
     local button = chatButton(localWindow)
     localWindow:fire('OnEvent', 'CHAT_MSG_SAY', 'outline preview', 'Sender'); tick()
     local outline = assert(outlineFor(preview))
+    local bounds = containerBackground(localWindow.parent)
+    assert(outline.allPoints == bounds and bounds.points.BOTTOMRIGHT[4] == -26,
+        'the outline uses the same rectangle as the message and the title row')
     outline:SetSize(80, 40) -- Model the size inherited from the anchored preview.
     local top, right, bottom, left = unpack(outline.parts)
     assert(not top:IsShown() and not right:IsShown(), 'the outline starts empty')
@@ -835,6 +848,57 @@ do
     advanceToast(sharedToast, 1)
     assert(not sharedOutline:IsVisible(), 'the Shared outline hides with the last notification')
     PixelUtil, ChatTypeInfo.SAY, ChatTypeInfo.YELL, ChatTypeInfo.LOOT, ChatTypeInfo.SYSTEM = oldPixels, oldSay, oldYell, oldLoot, oldSystem
+end
+
+-- The settings page previews and saves both sliders, including a square corner radius of zero.
+do
+    local config = { global = { chatBorderSpeed = 1.12 } }
+    local panel
+    local register = Settings.RegisterCanvasLayoutSubcategory
+    Settings.RegisterCanvasLayoutSubcategory = function(category, candidate, title)
+        if title == 'Chat Border' then panel = candidate end
+        return register(category, candidate, title)
+    end
+    initialize(config)
+    local sliders, sample = {}
+    for _, f in ipairs(frames) do
+        if f.parent == panel and f.kind == 'Slider' then sliders[#sliders + 1] = f end
+        if f.parent == panel and f.parts[1] and f.parts[1]:GetText() == 'Guild' then sample = f end
+    end
+    local function hasText(text)
+        for _, part in ipairs(panel.parts) do if part:GetText() == text then return true end end
+    end
+    local speed, radius = unpack(sliders)
+    assert(speed.value == 1 and speed.minValue == .25 and speed.maxValue == 4 and hasText('1×'))
+    assert(radius.value == 8 and radius.minValue == 0 and radius.maxValue == 24 and hasText('8 px'))
+    panel:fire('OnShow')
+    local outline
+    for _, f in ipairs(frames) do if f.parent == sample and #f.parts == 8 then outline = f end end
+    local background = containerBackground(sample)
+    assert(outline and outline.allPoints == background)
+    background:SetSize(310, 62)
+    outline:SetSize(310, 62)
+    local top, topLeft = outline.parts[1], outline.parts[5]
+    speed:SetValue(.25)
+    outline:fire('OnUpdate', .16)
+    assert(top:GetWidth() < 294 and outline.scripts.OnUpdate and hasText('0.25×'))
+    speed:SetValue(4)
+    outline:fire('OnUpdate', .04)
+    assert(top:GetWidth() == 294 and topLeft:IsShown() and topLeft:GetWidth() == 8 and not outline.scripts.OnUpdate)
+    assert(topLeft.texture:find('ChatCorners.tga', 1, true) and topLeft.texCoord)
+    radius:SetValue(12)
+    assert(topLeft:GetWidth() == 12 and top:GetWidth() == 286 and hasText('12 px'))
+    assert(background.parts[4]:GetWidth() == 12, 'the preview background uses the same radius as the outline')
+    radius:SetValue(0)
+    assert(not topLeft:IsShown() and top:GetWidth() == 310 and hasText('0 px'))
+    panel:fire('OnHide')
+    assert(not outline:IsShown())
+    initialize(config)
+    for _, f in ipairs(frames) do
+        if f.parent == panel and f.kind == 'Slider' then assert(f.value == 4 or f.value == 0) end
+    end
+    assert(config.global.chatBorderSpeed == 4 and config.global.chatBorderRadius == 0)
+    Settings.RegisterCanvasLayoutSubcategory = register
 end
 
 -- Membership is independent of the saved layout and chat input destination.
@@ -1235,7 +1299,7 @@ do
     click(chatButton(localWindow)); incoming(); tick()
     local toast
     for _, f in ipairs(frames) do
-        if f.parent == localWindow.parent and f.hyperlinks then toast = f end
+        if f.parent == localWindow.parent and f.hyperlinks == true then toast = f end
     end
     assert(toast:IsVisible() and toast.parts[1]:GetText() == playerLink .. ' says: hello')
     toast:fire('OnHyperlinkClick', payload, playerLink, 'RightButton')
@@ -1809,7 +1873,7 @@ do
     assert(histories[historyKey] and whisperRow(picker, 'Battle.net Contact'))
     local deleteToast
     for _, f in ipairs(frames) do
-        if f.parent == battleWindow.parent and f.hyperlinks and f:IsVisible() then deleteToast = f; break end
+        if f.parent == battleWindow.parent and f.hyperlinks == true and f:IsVisible() then deleteToast = f; break end
     end
     assert(deleteToast, 'a notification for the selected chat is active')
     click(deleteButton)
@@ -1906,7 +1970,7 @@ do
     local john, button = findConversation('John Tauren')
     assert(john and button:IsVisible() and not john:IsVisible() and offset(john), 'a new chat must join the stack hidden')
     local toast
-    for _, f in ipairs(frames) do if f.parent == john.parent and f.hyperlinks then toast = f end end
+    for _, f in ipairs(frames) do if f.parent == john.parent and f.hyperlinks == true then toast = f end end
     assert(toast:IsVisible() and toast.parts[1]:GetText():find('hello', 1, true), 'first whisper should be a notification')
     local composer, history = child(john.parent, 'EditBox'), child(john, 'ScrollingMessageFrame')
     openChat:fire('OnClick', 'MiddleButton')

@@ -615,29 +615,25 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
     addon.EnableChatLinks(toast, function() return stackRow.printSystem end)
     toast:Hide()
 
-    local background = chatHost:CreateTexture(nil, "BACKGROUND")
-    background:SetColorTexture(0, 0, 0, 1)
-    local setBorder = addon.CreateChatBorder()
+    local box = addon.CreateChatBox(chatHost, global, CHAT_BACKGROUND_ALPHA)
     local borderEntry
     local function buttonExtent()
         return math.max(attachedButton:GetHeight(), titleHandle:GetHeight()) + BUTTON_GAP
     end
     local function updateBackground()
         local content = window:IsShown() and window or (toast:IsShown() and toast)
-        if content and borderEntry then setBorder(content, entryColor(borderEntry)) else setBorder() end
         if not content then
-            background:SetAlpha(0)
+            box:SetBounds(nil)
             return
         end
         local extent = buttonExtent()
-        background:ClearAllPoints()
-        background:SetPoint("TOPLEFT", content, "TOPLEFT", 0, buttonBelow and 0 or extent)
-        background:SetPoint("BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, buttonBelow and -extent or 0)
-        background:SetAlpha(content:GetAlpha() * CHAT_BACKGROUND_ALPHA)
+        box:SetBounds(content, content, content, buttonBelow and 0 or extent, buttonBelow and -extent or 0)
+        box:SetOpacity(content:GetAlpha())
+        if borderEntry then box:ShowBorder(entryColor(borderEntry)) else box:ClearBorder() end
     end
     local function setPreviewAlpha(frame, alpha)
         frame:SetAlpha(alpha)
-        if frame:IsShown() then background:SetAlpha(alpha * CHAT_BACKGROUND_ALPHA) end
+        if frame:IsShown() then box:SetOpacity(alpha) end
     end
     local function placeButton()
         local point, windowPoint, dy = unpack(BUTTON_ANCHORS[global.buttonCorner])
@@ -1569,6 +1565,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
             if #toastEntries > 0 then renderToast() end
         end,
         refreshHistory = refreshHistory,
+        refreshBox = box.RefreshShape,
         placeButton = placeButton,
         setHiddenMessageMode = setHiddenMessageMode,
         refreshScrollback = function()
@@ -1858,6 +1855,7 @@ loader:SetScript("OnEvent", function(self, _, loadedAddon)
     StackChatDB.layoutMode = nil
     if type(StackChatDB.global) ~= "table" then StackChatDB.global = {} end
     local global = StackChatDB.global
+    addon.InitializeChatBorderSettings(global)
     if not BUTTON_ANCHORS[global.buttonCorner] then global.buttonCorner = "BELOWLEFT" end
     local legacyWindowSeconds = addon.NormalizeVisibilityTimeout(global.windowSeconds)
     global.windowSeconds = nil
@@ -1924,6 +1922,10 @@ loader:SetScript("OnEvent", function(self, _, loadedAddon)
             for _, controls in ipairs(chatControls) do controls.refreshScrollback() end
         end,
     }, MIN_FONT_SIZE, MAX_FONT_SIZE)
+    addon.RegisterChatBorderSettings(category, global, function()
+        for _, controls in ipairs(chatControls) do controls.refreshBox() end
+        shared.refreshBox()
+    end)
     local windows = {}
     local function addChannel(channel)
         if type(StackChatDB[channel.key]) ~= "table" then StackChatDB[channel.key] = {} end

@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - A new message shows a border around the chat box in the message color. The border starts at the top left and goes clockwise. It stays visible while the box is open and fades with the box.
+- The border goes around the chat name and the message. Use the Chat Border settings to change the draw speed and the corner radius. The preview shows the result as you change the settings.
 
 ## [0.1.0b8] - 2026-12-09
 

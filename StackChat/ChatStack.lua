@@ -13,73 +13,195 @@ local function number(value, fallback)
     return fallback
 end
 
-function addon.CreateChatBorder()
-    local frame, target, edges, elapsed
+local CORNER_ATLAS = "Interface\\AddOns\\StackChat\\ChatCorners.tga"
+local ATLAS_SIZE, TILE_SIZE, CORNER_STEPS = 512, 32, 8
+local CORNER_POINTS = { "TOPLEFT", "TOPRIGHT", "BOTTOMRIGHT", "BOTTOMLEFT" }
+-- Source corner order is top left, bottom left, top right, bottom right.
+local CORNER_ROTATIONS = { {1, 2, 3, 4}, {2, 4, 1, 3}, {4, 3, 2, 1}, {3, 1, 4, 2} }
 
-    local function draw()
-        if not elapsed then return end
+local function createCorners(frame, layer)
+    local corners = {}
+    for i, point in ipairs(CORNER_POINTS) do
+        local texture = frame:CreateTexture(nil, layer)
+        texture:SetTexture(CORNER_ATLAS)
+        texture:SetPoint(point)
+        texture:Hide()
+        corners[i] = texture
+    end
+    return corners
+end
+
+local function setCorner(texture, index, pixels, radius, step)
+    local tile = (pixels - 1) * (CORNER_STEPS + 1) + step
+    local columns = ATLAS_SIZE / TILE_SIZE
+    local x = (tile % columns) * TILE_SIZE + 1
+    local y = math.floor(tile / columns) * TILE_SIZE + 1
+    local l, t, r, b = x / ATLAS_SIZE, y / ATLAS_SIZE, (x + pixels) / ATLAS_SIZE, (y + pixels) / ATLAS_SIZE
+    local u, v = {l, l, r, r}, {t, b, t, b}
+    local topLeft, bottomLeft, topRight, bottomRight = unpack(CORNER_ROTATIONS[index])
+    texture:SetTexCoord(u[topLeft], v[topLeft], u[bottomLeft], v[bottomLeft],
+        u[topRight], v[topRight], u[bottomRight], v[bottomRight])
+    texture:SetSize(radius, radius)
+    texture:Show()
+end
+
+local function setRectangle(texture, frame, point, x, y, width, height)
+    local visible = width > 0 and height > 0
+    if visible then
+        texture:SetPoint(point, frame, point, x, y)
+        texture:SetSize(width, height)
+    end
+    texture:SetShown(visible)
+end
+
+function addon.CreateChatBox(owner, options, opacity)
+    local box = {}
+    local background = CreateFrame("Frame", nil, owner)
+    background:SetFrameLevel(owner:GetFrameLevel())
+    background:SetAlpha(0)
+    local center = background:CreateTexture(nil, "BACKGROUND")
+    center:SetColorTexture(0, 0, 0, 1)
+    local upper, lower, fillCorners
+    local content, topAnchor, bottomAnchor, topInset, bottomInset
+    local outline, edges, strokeCorners, progress
+
+    local function geometry(frame)
         local width, height = frame:GetWidth(), frame:GetHeight()
-        local thickness = CHAT_BORDER_PIXELS
+        local pixel = 1
         if PixelUtil and PixelUtil.GetPixelToUIUnitFactor then
-            thickness = thickness * PixelUtil.GetPixelToUIUnitFactor() / frame:GetEffectiveScale()
+            pixel = PixelUtil.GetPixelToUIUnitFactor() / frame:GetEffectiveScale()
         end
-        thickness = math.min(thickness, width / 2, height / 2)
-        edges[2]:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, -thickness)
-        edges[3]:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -thickness, 0)
-        edges[4]:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 0, thickness)
+        local halfSize = math.min(width, height) / 2
+        local pixels = math.min(options.chatBorderRadius, math.floor(halfSize / pixel))
+        return width, height, pixels, pixels * pixel, math.min(CHAT_BORDER_PIXELS * pixel, halfSize)
+    end
 
-        -- Each corner belongs to one edge so it has the same opacity as the rest of the border.
-        local lengths = { width, height - thickness, width - thickness, height - 2 * thickness }
-        local distance = (2 * width + 2 * height - 4 * thickness) * (elapsed / CHAT_BORDER_DRAW_SECONDS)
-        for index, edge in ipairs(edges) do
-            local length = math.min(lengths[index], distance)
-            local shown = thickness > 0 and length > 0
-            if shown then
-                if index % 2 == 1 then edge:SetSize(length, thickness) else edge:SetSize(thickness, length) end
+    local function drawBackground()
+        local width, height, pixels, radius = geometry(background)
+        setRectangle(center, background, "TOPLEFT", 0, -radius, width, height - 2 * radius)
+        if pixels > 0 then
+            if not fillCorners then
+                upper = background:CreateTexture(nil, "BACKGROUND")
+                lower = background:CreateTexture(nil, "BACKGROUND")
+                upper:SetColorTexture(0, 0, 0, 1)
+                lower:SetColorTexture(0, 0, 0, 1)
+                fillCorners = createCorners(background, "BACKGROUND")
+                for _, corner in ipairs(fillCorners) do corner:SetVertexColor(0, 0, 0) end
             end
-            edge:SetShown(shown)
-            distance = math.max(0, distance - lengths[index])
+            setRectangle(upper, background, "TOPLEFT", radius, 0, width - 2 * radius, radius)
+            setRectangle(lower, background, "BOTTOMLEFT", radius, 0, width - 2 * radius, radius)
+            for i, corner in ipairs(fillCorners) do setCorner(corner, i, pixels, radius, 0) end
+        elseif fillCorners then
+            upper:Hide()
+            lower:Hide()
+            for _, corner in ipairs(fillCorners) do corner:Hide() end
+        end
+    end
+    background:SetScript("OnSizeChanged", drawBackground)
+
+    local function drawOutline()
+        if not progress then return end
+        local width, height, pixels, radius, thickness = geometry(outline)
+        local lengths, offsetsX, offsetsY, arc
+        if pixels > 0 then
+            thickness = math.min(thickness, radius)
+            local horizontal, vertical = width - 2 * radius, height - 2 * radius
+            lengths = { horizontal, vertical, horizontal, vertical }
+            offsetsX, offsetsY = { radius, 0, -radius, 0 }, { 0, -radius, 0, radius }
+            arc = math.pi / 2 * (radius - thickness / 2)
+        else
+            -- Assign each square corner to one edge to keep the fade uniform.
+            lengths = { width, height - thickness, width - thickness, height - 2 * thickness }
+            offsetsX, offsetsY = { 0, 0, -thickness, 0 }, { 0, -thickness, 0, thickness }
+            arc = 0
+        end
+        local distance = progress == 1 and math.huge or
+            (lengths[1] + lengths[2] + lengths[3] + lengths[4] + 4 * arc) * progress
+        for i, edge in ipairs(edges) do
+            local drawn = math.min(lengths[i], distance)
+            local horizontal = i % 2 == 1
+            setRectangle(edge, outline, CORNER_POINTS[i], offsetsX[i], offsetsY[i],
+                horizontal and drawn or thickness, horizontal and thickness or drawn)
+            distance = math.max(0, distance - lengths[i])
+            local nextCorner = i % 4 + 1
+            local corner = strokeCorners[nextCorner]
+            if arc > 0 and distance > 0 then
+                local step = math.ceil(CORNER_STEPS * math.min(1, distance / arc))
+                setCorner(corner, nextCorner, pixels, radius, step)
+            else
+                corner:Hide()
+            end
+            distance = math.max(0, distance - arc)
         end
     end
 
     local function advance(_, delta)
-        elapsed = math.min(CHAT_BORDER_DRAW_SECONDS, elapsed + delta)
-        draw()
-        if elapsed == CHAT_BORDER_DRAW_SECONDS then frame:SetScript("OnUpdate", nil) end
+        progress = math.min(1, progress + delta * options.chatBorderSpeed / CHAT_BORDER_DRAW_SECONDS)
+        drawOutline()
+        if progress == 1 then outline:SetScript("OnUpdate", nil) end
     end
 
-    return function(content, r, g, b)
-        if not content then
-            if frame then
-                elapsed = nil
-                frame:Hide()
-                frame:SetScript("OnUpdate", nil)
-            end
+    function box:ClearBorder()
+        if outline then
+            progress = nil
+            outline:Hide()
+            outline:SetScript("OnUpdate", nil)
+        end
+    end
+
+    function box:SetBounds(target, top, bottom, topOffset, bottomOffset)
+        if not target then
+            content = nil
+            self:ClearBorder()
+            background:SetAlpha(0)
             return
         end
-        if not frame then
-            frame = CreateFrame("Frame", nil, content)
-            frame:Hide()
-            edges = {}
-            for i = 1, 4 do edges[i] = frame:CreateTexture(nil, "OVERLAY") end
-            edges[1]:SetPoint("TOPLEFT")
-            frame:SetScript("OnSizeChanged", draw)
+        if content ~= target and outline then
+            outline:SetParent(target)
+            outline:SetFrameLevel(target:GetFrameLevel() + 1)
         end
-        if target ~= content then
-            target = content
-            frame:SetParent(content)
-            frame:ClearAllPoints()
-            frame:SetAllPoints(content)
-            frame:SetFrameLevel(content:GetFrameLevel() + 1)
+        content = target
+        if topAnchor ~= top or bottomAnchor ~= bottom or topInset ~= topOffset or bottomInset ~= bottomOffset then
+            topAnchor, bottomAnchor, topInset, bottomInset = top, bottom, topOffset, bottomOffset
+            background:ClearAllPoints()
+            background:SetPoint("TOPLEFT", top, "TOPLEFT", 0, topOffset or 0)
+            background:SetPoint("BOTTOMRIGHT", bottom, "BOTTOMRIGHT", 0, bottomOffset or 0)
+            self:RefreshShape()
         end
-        for _, edge in ipairs(edges) do edge:SetColorTexture(r, g, b, 1) end
-        if not elapsed then
-            elapsed = 0
-            frame:SetScript("OnUpdate", advance)
-        end
-        draw()
-        frame:Show()
     end
+
+    function box:SetOpacity(alpha) background:SetAlpha(opacity * alpha) end
+
+    function box:ShowBorder(r, g, b)
+        if not content then return end
+        if not outline then
+            outline = CreateFrame("Frame", nil, content)
+            outline:SetFrameLevel(content:GetFrameLevel() + 1)
+            outline:SetAllPoints(background)
+            outline:Hide()
+            edges = {}
+            for i = 1, 4 do edges[i] = outline:CreateTexture(nil, "OVERLAY") end
+            strokeCorners = createCorners(outline, "OVERLAY")
+            outline:SetScript("OnSizeChanged", drawOutline)
+        end
+        for i, edge in ipairs(edges) do
+            edge:SetColorTexture(r, g, b, 1)
+            strokeCorners[i]:SetVertexColor(r, g, b)
+        end
+        if not progress then
+            progress = 0
+            outline:SetScript("OnUpdate", advance)
+        end
+        drawOutline()
+        outline:Show()
+    end
+
+    function box:RefreshShape()
+        drawBackground()
+        drawOutline()
+    end
+
+    return box
 end
 
 function addon.CreateChatStack(saved, minWidth)
