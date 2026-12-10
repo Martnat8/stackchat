@@ -101,6 +101,7 @@ local function widget(kind, name, parent)
     function f:SetWidth(w) self.w = w end
     function f:SetHeight(h) self.h = h end
     function f:SetMinMaxValues(minimum, maximum) self.minValue, self.maxValue = minimum, maximum end
+    function f:SetValueStep(step) self.valueStep = step end
     function f:SetValue(value)
         if rawget(self, 'value') == value then return end
         self.value = value
@@ -802,17 +803,17 @@ do
     outline:SetSize(80, 40) -- Model the size inherited from the anchored preview.
     local top, right, bottom, left = unpack(outline.parts)
     assert(not top:IsShown() and not right:IsShown(), 'the outline starts empty')
-    outline:fire('OnUpdate', .02)
+    outline:fire('OnUpdate', .025)
     assert(top:IsShown() and top:GetWidth() < 80 and top:GetHeight() == 1 and top.points.TOPLEFT,
         'the trace starts at the top left with a two-pixel thickness')
     assert(not right:IsShown() and not bottom:IsShown() and not left:IsShown())
-    outline:fire('OnUpdate', .04)
+    outline:fire('OnUpdate', .055)
     assert(top:GetWidth() == 80 and right:IsShown() and right:GetHeight() < 39 and not bottom:IsShown())
-    outline:fire('OnUpdate', .04)
+    outline:fire('OnUpdate', .055)
     assert(right:GetHeight() == 39 and bottom:IsShown() and bottom:GetWidth() < 79 and not left:IsShown())
-    outline:fire('OnUpdate', .05)
+    outline:fire('OnUpdate', .06)
     assert(bottom:GetWidth() == 79 and left:IsShown() and left:GetHeight() < 38)
-    outline:fire('OnUpdate', .02)
+    outline:fire('OnUpdate', .025)
     assert(left:GetHeight() == 38 and not outline.scripts.OnUpdate, 'the border stays complete without a per-frame update')
     checkColor(outline, ChatTypeInfo.SAY)
     button:fire('OnUpdate', 3)
@@ -835,7 +836,7 @@ do
     lootWindow:fire('OnEvent', 'CHAT_MSG_LOOT', 'loot border')
     local sharedOutline = assert(outlineFor(sharedToast))
     sharedOutline:SetSize(80, 40)
-    sharedOutline:fire('OnUpdate', .2)
+    sharedOutline:fire('OnUpdate', .22)
     checkColor(sharedOutline, ChatTypeInfo.LOOT)
     now = now + .5
     systemWindow:fire('OnEvent', 'CHAT_MSG_SYSTEM', 'system border')
@@ -869,7 +870,8 @@ do
         for _, part in ipairs(panel.parts) do if part:GetText() == text then return true end end
     end
     local speed, radius = unpack(sliders)
-    assert(speed.value == 1 and speed.minValue == .25 and speed.maxValue == 4 and hasText('1×'))
+    assert(speed.minValue == .25 and speed.maxValue == .75 and speed.valueStep == .01)
+    assert(speed.value == .75 and hasText('0.75×'), 'a saved speed above the new maximum must be clamped')
     assert(radius.value == 8 and radius.minValue == 0 and radius.maxValue == 24 and hasText('8 px'))
     panel:fire('OnShow')
     local outline
@@ -879,11 +881,13 @@ do
     background:SetSize(310, 62)
     outline:SetSize(310, 62)
     local top, topLeft = outline.parts[1], outline.parts[5]
-    speed:SetValue(.25)
+    speed:SetValue(.31)
+    assert(hasText('0.31×'))
+    speed:SetValue(.32)
     outline:fire('OnUpdate', .16)
-    assert(top:GetWidth() < 294 and outline.scripts.OnUpdate and hasText('0.25×'))
-    speed:SetValue(4)
-    outline:fire('OnUpdate', .04)
+    assert(top:GetWidth() < 294 and outline.scripts.OnUpdate and hasText('0.32×'))
+    speed:SetValue(.75)
+    outline:fire('OnUpdate', .22)
     assert(top:GetWidth() == 294 and topLeft:IsShown() and topLeft:GetWidth() == 8 and not outline.scripts.OnUpdate)
     assert(topLeft.texture:find('ChatCorners.tga', 1, true) and topLeft.texCoord)
     radius:SetValue(12)
@@ -891,13 +895,12 @@ do
     assert(background.parts[4]:GetWidth() == 12, 'the preview background uses the same radius as the outline')
     radius:SetValue(0)
     assert(not topLeft:IsShown() and top:GetWidth() == 310 and hasText('0 px'))
+    speed:SetValue(.57)
     panel:fire('OnHide')
     assert(not outline:IsShown())
     initialize(config)
-    for _, f in ipairs(frames) do
-        if f.parent == panel and f.kind == 'Slider' then assert(f.value == 4 or f.value == 0) end
-    end
-    assert(config.global.chatBorderSpeed == 4 and config.global.chatBorderRadius == 0)
+    assert(hasText('0.57×') and hasText('0 px') and math.abs(config.global.chatBorderSpeed - .57) < .000001)
+    assert(config.global.chatBorderRadius == 0)
     Settings.RegisterCanvasLayoutSubcategory = register
 end
 

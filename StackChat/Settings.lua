@@ -4,7 +4,7 @@ addon.DEFAULT_WINDOW_SECONDS = 10
 local VISIBILITY_TIMEOUTS = {
     { "2s", 2 }, { "5s", 5 }, { "10s", 10 }, { "30s", 30 }, { "1m", 60 }, { "2m", 120 },
 }
-local MIN_BORDER_SPEED, MAX_BORDER_SPEED, BORDER_SPEED_STEP = 0.25, 4, 0.25
+local MIN_BORDER_SPEED, MAX_BORDER_SPEED, BORDER_SPEED_STEP = 0.25, 0.75, 0.01
 local MAX_BORDER_RADIUS = 24
 
 local function sliderValue(value, fallback, minimum, maximum, step)
@@ -14,7 +14,8 @@ local function sliderValue(value, fallback, minimum, maximum, step)
 end
 
 function addon.InitializeChatBorderSettings(options)
-    options.chatBorderSpeed = sliderValue(options.chatBorderSpeed, 1, MIN_BORDER_SPEED, MAX_BORDER_SPEED, BORDER_SPEED_STEP)
+    options.chatBorderSpeed = sliderValue(options.chatBorderSpeed, MAX_BORDER_SPEED,
+        MIN_BORDER_SPEED, MAX_BORDER_SPEED, BORDER_SPEED_STEP)
     options.chatBorderRadius = sliderValue(options.chatBorderRadius, 8, 0, MAX_BORDER_RADIUS, 1)
 end
 
@@ -246,7 +247,7 @@ function addon.RegisterChatBorderSettings(category, options, refreshChatBoxes)
     end
 
     local speed = addSlider(title, "Draw speed", "chatBorderSpeed", MIN_BORDER_SPEED, MAX_BORDER_SPEED,
-        BORDER_SPEED_STEP, "%g×", replay)
+        BORDER_SPEED_STEP, "%.2f×", replay)
     local radius = addSlider(speed, "Corner radius", "chatBorderRadius", 0, MAX_BORDER_RADIUS, 1, "%d px", function()
         preview:RefreshShape()
         refreshChatBoxes()
