@@ -4,6 +4,7 @@
 
 - Route Auction House notices to **System Messages** under **Show system messages**.
 - Use **Hide** and **Show** for moving chats into and out of **Shared**, and **minimize** for closing only the window while keeping its chat button. Existing layouts and notification preferences carry over.
+- Refresh the **Social** button’s online count when Battle.net friend information changes, not just on sign-in or sign-out.
 
 ## [0.1.0b8] - 2026-12-09
 

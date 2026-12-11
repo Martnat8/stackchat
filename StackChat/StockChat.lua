@@ -109,8 +109,10 @@ function addon.CreateSocialButton(options, stackLeft, sharedCenterY)
             and C_FriendList.IsLegacyFriendSystemEnabled() and C_FriendList.GetNumOnlineFriends() or 0
         count:SetText((battleNet or 0) + legacy)
     end
+    -- Presence can change without an account going online or offline, e.g. on a character switch.
     for _, event in ipairs({"PLAYER_LOGIN", "FRIENDLIST_UPDATE", "BN_CONNECTED", "BN_DISCONNECTED",
-        "BN_FRIEND_LIST_SIZE_CHANGED", "BN_FRIEND_ACCOUNT_ONLINE", "BN_FRIEND_ACCOUNT_OFFLINE"}) do
+        "BN_FRIEND_LIST_SIZE_CHANGED", "BN_FRIEND_INFO_CHANGED",
+        "BN_FRIEND_ACCOUNT_ONLINE", "BN_FRIEND_ACCOUNT_OFFLINE"}) do
         button:RegisterEvent(event)
     end
     button:SetScript("OnEvent", updateFriendCount)

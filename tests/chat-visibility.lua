@@ -2415,8 +2415,8 @@ do
     ChatFrame2Tab = widget('Button', 'ChatFrame2Tab', UIParent)
     QuickJoinToastButton = widget('Button', 'QuickJoinToastButton', UIParent)
     local socialClicks, socialOpen = 0, false
-    local oldNumFriends, onlineFriends = BNGetNumFriends, 2
-    BNGetNumFriends = function() return 5, onlineFriends end
+    local oldNumFriends, onlineFriends = BNGetNumFriends, 6
+    BNGetNumFriends = function() return 8, onlineFriends end
     FRIEND_TAB_FRIENDS = 1
     function ToggleFriendsFrame(tab)
         assert(tab == FRIEND_TAB_FRIENDS, 'Social must request the native Friends tab')
@@ -2473,10 +2473,21 @@ do
         'Social must start 5 px left of the stack, centered vertically on Shared')
     assert(social:GetWidth() == 32 and social:GetHeight() == 32)
     assert(social.normalAtlas == 'quickjoin-button-friendslist-up' and social.pushedAtlas == 'quickjoin-button-friendslist-down')
-    assert(social.parts[1]:GetText() == 2)
+    local function friendEvent(event, ...)
+        if social.events[event] then social:fire('OnEvent', event, ...) end
+    end
+    assert(social.parts[1]:GetText() == 6)
+    -- A presence update can arrive without an account login/logout or a change in roster size.
     onlineFriends = 3
-    assert(social.events.BN_FRIEND_ACCOUNT_ONLINE)
-    social:fire('OnEvent', 'BN_FRIEND_ACCOUNT_ONLINE')
+    friendEvent('BN_FRIEND_INFO_CHANGED', 41)
+    assert(social.parts[1]:GetText() == 3, 'Battle.net roster updates must refresh the Social count')
+    friendEvent('BN_FRIEND_INFO_CHANGED', 41)
+    assert(social.parts[1]:GetText() == 3, 'another update for the same friend must not inflate the count')
+    onlineFriends = 4
+    friendEvent('BN_FRIEND_ACCOUNT_ONLINE', 42)
+    assert(social.parts[1]:GetText() == 4)
+    onlineFriends = 3
+    friendEvent('BN_FRIEND_ACCOUNT_OFFLINE', 42)
     assert(social.parts[1]:GetText() == 3)
     social:fire('OnClick', 'LeftButton'); assert(socialClicks == 1 and socialOpen)
     social:fire('OnClick', 'LeftButton'); assert(socialClicks == 2 and not socialOpen)
