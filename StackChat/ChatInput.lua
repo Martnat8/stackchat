@@ -157,8 +157,8 @@ local function submitSlashCommand(text)
     return true
 end
 
-local function isMinimizedWhisper(destination)
-    return destination.channel.sendType == "WHISPER" and destination.isMinimized()
+local function isHiddenWhisper(destination)
+    return destination.channel.sendType == "WHISPER" and destination.isHidden()
 end
 
 local function routeCommand(input, text, replyKey)
@@ -174,7 +174,7 @@ local function routeCommand(input, text, replyKey)
             return true
         end
     end
-    if not destination.isAvailable() or (replyKey and isMinimizedWhisper(destination)) then return false end
+    if not destination.isAvailable() or (replyKey and isHiddenWhisper(destination)) then return false end
     local prefix, errorText = route.prefix
     if type(prefix) == "function" then
         prefix, errorText = prefix()
@@ -200,7 +200,7 @@ local function createInput(layoutFrame)
     local sendChatMessage = C_ChatInfo and C_ChatInfo.SendChatMessage
     if not sendChatMessage then return end
 
-    -- Parent to the layout so the composer works while its chat window is hidden.
+    -- Parent to the layout so the composer works while its chat window is minimized.
     local input = CreateFrame("EditBox", nil, layoutFrame, "InputBoxTemplate")
     input:SetFrameStrata("DIALOG")
     input:SetHeight(26)
@@ -283,14 +283,14 @@ function addon.CreateSharedChatInput(layoutFrame)
     return createInput(layoutFrame)
 end
 
-function addon.CreateChatInput(layoutFrame, channel, shared, isMinimized, isAvailable)
+function addon.CreateChatInput(layoutFrame, channel, shared, isHidden, isAvailable)
     if not channel.sendType then return end
     local input = createInput(layoutFrame)
     if not input then return end
     local destination = {
-        index = #destinations + 1, channel = channel, isAvailable = isAvailable, isMinimized = isMinimized,
+        index = #destinations + 1, channel = channel, isAvailable = isAvailable, isHidden = isHidden,
         sharedInput = shared.input, selectShared = shared.selectInput,
-        getInput = function() return isMinimized() and shared.input or input end,
+        getInput = function() return isHidden() and shared.input or input end,
     }
     targets[input] = destination
     destinations[destination.index] = destination
@@ -375,7 +375,7 @@ function addon.RegisterChatInputBindings(options, whispers, fallbackChats)
             end
         else
             local destination = lastDestination
-            if not destination or not destination.isAvailable() or isMinimizedWhisper(destination) then
+            if not destination or not destination.isAvailable() or isHiddenWhisper(destination) then
                 destination = fallbackDestination()
             end
             if destination then openInput(destination, character, character and 1) end

@@ -6,8 +6,13 @@ local DEFAULT_SCROLLBACK_LIMIT = 50
 addon.MAX_SCROLLBACK_LIMIT = 500
 local WHISPER_IDLE_SECONDS, EMPTY_WHISPER_SECONDS = 60 * 60, 3 * 60
 local FADE_IN_SECONDS, FADE_OUT_SECONDS = 0.3, 2
-local HIDDEN_MODES = { notification = true, window = true, none = true }
-local CHAT_STATES = { docked = true, floating = true, minimized = true }
+local NEW_MESSAGE_MODES = { notification = true, window = true, none = true }
+-- Hidden is a placement in Shared; minimizing a window leaves its placement alone.
+local CHAT_STATES = { docked = true, floating = true, hidden = true }
+-- Translate saved ordering keys from before Shared rows were renamed.
+local LEGACY_SHARED_ROWS = {
+    minimizedTools = "sharedTools", minimizedInput = "sharedInput", minimizedHeader = "sharedHeader",
+}
 
 local MIN_WIDTH, MIN_HEIGHT = 180, 90
 local DEFAULT_HEIGHT = 160
@@ -315,25 +320,25 @@ local CHANNELS = {
             { "ignoredNotices", "Show ignored-recipient notices", true, "IGNORED" },
             { "offlineNotices", "Show offline Battle.net recipient notices", true, "BN_WHISPER_PLAYER_OFFLINE" },
         }, "fallback"),
-        defaultMinimized = true,
+        defaultHidden = true,
     },
     {
         key = "lootChat", settingsKey = "lootSettings", title = "Loot", persistByDefault = true,
         events = { CHAT_MSG_LOOT = "LOOT", CHAT_MSG_MONEY = "MONEY", CHAT_MSG_CURRENCY = "CURRENCY" },
         filters = { { "loot", "Show item loot", true, "LOOT" }, { "money", "Show money", true, "MONEY" },
             { "currency", "Show currency", true, "CURRENCY" } },
-        defaultMinimized = true,
+        defaultHidden = true,
         preformatted = true,
     },
     {
         key = "generalChat", settingsKey = "generalSettings", title = "General", sendType = "CHANNEL",
-        defaultMinimized = true,
+        defaultHidden = true,
         events = { CHAT_MSG_CHANNEL = "CHANNEL" }, channelID = generalChannelID, getTarget = generalChannelTarget,
         filters = addon.WithChannelNoticeFilters({ { "general", "Show General", true, "CHANNEL" } }),
     },
     {
         key = "tradeChat", settingsKey = "tradeSettings", title = "Trade", sendType = "CHANNEL",
-        defaultMinimized = true,
+        defaultHidden = true,
         events = { CHAT_MSG_CHANNEL = "CHANNEL" }, getTarget = tradeChannelTarget,
         channelFilter = addon.GetTradeChannelFilter, defaultChannelFilter = "trade",
         filters = addon.WithChannelNoticeFilters({ { "trade", "Show Trade", true }, { "tradeLocal", "Show TradeLocal", true },
@@ -341,7 +346,7 @@ local CHANNELS = {
     },
     {
         key = "defenseChat", settingsKey = "defenseSettings", title = "Defense", sendType = "CHANNEL",
-        defaultMinimized = true,
+        defaultHidden = true,
         events = { CHAT_MSG_CHANNEL = "CHANNEL" }, getTarget = defenseChannelTarget,
         isAvailable = function() return defenseChannelTarget() ~= nil end,
         membershipEvents = { "CHANNEL_UI_UPDATE", "ZONE_CHANGED_NEW_AREA" },
@@ -349,15 +354,15 @@ local CHANNELS = {
         filters = addon.WithChannelNoticeFilters({ { "localDefense", "Show LocalDefense", true } }),
     },
     {
-        key = "encounterChat", settingsKey = "encounterSettings", title = "Encounter", defaultMinimized = true,
-        defaultHiddenMode = "none", passive = true, sessionOnly = true,
+        key = "encounterChat", settingsKey = "encounterSettings", title = "Encounter", defaultHidden = true,
+        defaultNewMessageMode = "none", passive = true, sessionOnly = true,
         events = { CHAT_MSG_RAID_BOSS_EMOTE = "RAID_BOSS_EMOTE", CHAT_MSG_RAID_BOSS_WHISPER = "RAID_BOSS_WHISPER" },
         filters = { { "bossEmotes", "Show boss emotes", true, "RAID_BOSS_EMOTE" },
             { "bossWhispers", "Show boss whispers", true, "RAID_BOSS_WHISPER" } },
     },
     {
-        key = "battlegroundChat", settingsKey = "battlegroundSettings", title = "Battleground Updates", defaultMinimized = true,
-        defaultHiddenMode = "none", sessionOnly = true, clearOnLeave = true, isAvailable = inBattleground,
+        key = "battlegroundChat", settingsKey = "battlegroundSettings", title = "Battleground Updates", defaultHidden = true,
+        defaultNewMessageMode = "none", sessionOnly = true, clearOnLeave = true, isAvailable = inBattleground,
         membershipEvents = { "ZONE_CHANGED_NEW_AREA" }, events = { CHAT_MSG_BG_SYSTEM_NEUTRAL = "BG_SYSTEM_NEUTRAL",
             CHAT_MSG_BG_SYSTEM_ALLIANCE = "BG_SYSTEM_ALLIANCE", CHAT_MSG_BG_SYSTEM_HORDE = "BG_SYSTEM_HORDE" },
         filters = { { "neutralUpdates", "Show neutral updates", true, "BG_SYSTEM_NEUTRAL" },
@@ -365,8 +370,8 @@ local CHANNELS = {
             { "hordeUpdates", "Show Horde updates", true, "BG_SYSTEM_HORDE" } },
     },
     {
-        key = "progressionChat", settingsKey = "progressionSettings", title = "Progression", defaultMinimized = true,
-        defaultHiddenMode = "none", preformatted = true,
+        key = "progressionChat", settingsKey = "progressionSettings", title = "Progression", defaultHidden = true,
+        defaultNewMessageMode = "none", preformatted = true,
         events = { CHAT_MSG_ACHIEVEMENT = "ACHIEVEMENT", CHAT_MSG_COLLECTED_APPEARANCE = "COLLECTED_APPEARANCE",
             CHAT_MSG_SKILL = "SKILL", CHAT_MSG_TRADESKILLS = "TRADESKILLS", CHAT_MSG_COMBAT_XP_GAIN = "COMBAT_XP_GAIN",
             CHAT_MSG_COMBAT_HONOR_GAIN = "COMBAT_HONOR_GAIN", CHAT_MSG_COMBAT_FACTION_CHANGE = "COMBAT_FACTION_CHANGE" },
@@ -378,7 +383,7 @@ local CHANNELS = {
             { "experience", "Show experience gains", true, "COMBAT_XP_GAIN" },
             { "honor", "Show honor gains", true, "COMBAT_HONOR_GAIN" },
             { "reputation", "Show reputation changes", true, "COMBAT_FACTION_CHANGE" },
-            { "experiencePreviews", "Preview experience gains when hidden" },
+            { "experiencePreviews", "Preview experience gains while minimized or hidden" },
         },
     },
 }
@@ -554,13 +559,16 @@ end
 local function createChatWindow(channel, layout, options, global, stack, shared, scrollback)
     local stackRow = { key = channel.key, minHeight = MIN_HEIGHT, whisperLayout = channel.transient and layout }
     local stopEffects, setChatState, renderToast, grip, messages, updateIdleTimer
+    -- Older layouts used "minimized" (or a boolean) for chats in Shared.
     local state = layout.state
+    if state == "minimized" then state = "hidden" end
     if not CHAT_STATES[state] then
-        local minimized = layout.minimized
-        if type(minimized) ~= "boolean" then minimized = channel.defaultMinimized end
-        state = minimized and "minimized" or "docked"
+        local hidden = layout.minimized
+        if type(hidden) ~= "boolean" then hidden = channel.defaultHidden end
+        state = hidden and "hidden" or "docked"
     end
     layout.state, layout.minimized = state, nil
+    layout.stackAfter = LEGACY_SHARED_ROWS[layout.stackAfter] or layout.stackAfter
     layout.shown = nil -- Older versions saved whether the history was open.
     stackRow.group = function() return state == "docked" and 2 or 0 end
     local available = not channel.isAvailable or not not channel.isAvailable()
@@ -569,7 +577,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
     local floating, floatingAdjusting, floatingDragOwner, buttonDragged
     local layoutFrame = CreateFrame("Frame", nil, UIParent)
     -- The stack row and pop-out provide geometry only. The live widgets stay
-    -- under one visible host instead of being moved out of a hidden pop-out.
+    -- under one visible host instead of being moved out of an inactive pop-out.
     local chatHost = CreateFrame("Frame", nil, UIParent)
     local dockedStrata = chatHost:GetFrameStrata()
     chatHost:SetAllPoints(layoutFrame)
@@ -597,7 +605,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
     local titleGap = 5
 
     local chatInput, updateInput, destination, unregisterInput = addon.CreateChatInput(chatHost, channel, shared,
-        function() return state == "minimized" end, function() return available end)
+        function() return state == "hidden" end, function() return available end)
     local buttonBelow
     local function updateTitleVisibility()
         titleHandle:SetShown(not (buttonBelow and chatInput and chatInput:IsShown()))
@@ -671,7 +679,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
                 chatInput:SetPoint("TOPRIGHT", anchor, "BOTTOMRIGHT", -inset, -BUTTON_GAP)
             end
         end
-        attachedButton:SetShown(state ~= "minimized")
+        attachedButton:SetShown(state ~= "hidden")
         updateTitleVisibility()
         updateBackground()
     end
@@ -754,7 +762,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
             return
         end
         local host = state == "floating" and getFloatingFrame() or layoutFrame
-        if state == "minimized" then chatHost:Hide() end
+        if state == "hidden" then chatHost:Hide() end
         chatHost:ClearAllPoints()
         chatHost:SetAllPoints(host)
         chatHost:SetFrameStrata(host == floating and "DIALOG" or dockedStrata)
@@ -767,7 +775,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
             grip:SetShown(state == "docked" and adjusting)
         end
         placeButton()
-        chatHost:SetShown(state ~= "minimized")
+        chatHost:SetShown(state ~= "hidden")
     end
 
     window:EnableMouse(true)
@@ -803,11 +811,11 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
 
 
     local function defaultWindowShown()
-        return available and state ~= "minimized" and (manuallyOpen or (state == "docked" and adjusting))
+        return available and state ~= "hidden" and (manuallyOpen or (state == "docked" and adjusting))
     end
 
     local function openMenu(owner)
-        if not available or state == "minimized" then return end
+        if not available or state == "hidden" then return end
         MenuUtil.CreateContextMenu(owner, function(_, description)
             if state == "floating" then
                 description:CreateButton(floatingAdjusting and "Lock" or "Unlock", function()
@@ -817,7 +825,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
                 description:CreateButton(adjusting and "Lock" or "Unlock", function() stack:ToggleAdjust() end)
             end
             description:CreateDivider()
-            description:CreateButton("Minimize", function() setChatState("minimized") end)
+            description:CreateButton("Hide", function() setChatState("hidden") end)
             local undock = state == "docked"
             description:CreateButton(undock and "Undock" or "Dock", function() setChatState(undock and "floating" or "docked") end)
             if channel.listMembers then
@@ -1132,12 +1140,12 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
         attachedButton:SetScript("OnUpdate", updateEffects)
     end
 
-    local function setHiddenMessageMode(mode)
-        if mode == options.hiddenMessageMode then return end
+    local function setNewMessageMode(mode)
+        if mode == options.newMessageMode then return end
         if mode == "notification" then
-            options.previousNonNotificationMode = options.hiddenMessageMode
+            options.previousNonNotificationMode = options.newMessageMode
         end
-        options.hiddenMessageMode = mode
+        options.newMessageMode = mode
         stopEffects()
         if mode == "none" then shared.remove(stackRow) end
     end
@@ -1146,29 +1154,29 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
         return channel.transient and not layout.hasMessages
     end
 
-    setChatState = function(value, keepHidden)
+    setChatState = function(value, keepMinimized)
         if not available or state == value then return end
-        if value == "minimized" and isEmptyWhisper() then
+        if value == "hidden" and isEmptyWhisper() then
             channel.deleteWhisper()
             return
         end
         stopEffects()
         local previous = state
         state, layout.state = value, value
-        if value == "minimized" then
+        if value == "hidden" then
             layout.previousState = previous
-            -- Move any draft to Shared before hiding the old host.
+            -- Move any draft to Shared before removing the old host.
             if updateInput then updateInput() end
-        elseif previous == "minimized" then
+        elseif previous == "hidden" then
             shared.remove(stackRow)
-            manuallyOpen = not keepHidden
+            manuallyOpen = not keepMinimized
         end
         placeChat()
-        if value ~= "minimized" and updateInput then updateInput() end
+        if value ~= "hidden" and updateInput then updateInput() end
         window:SetShown(defaultWindowShown())
         if updateIdleTimer then updateIdleTimer() end
         if window:IsShown() then
-            if unread or previous == "minimized" then messages:ScrollToBottom() end
+            if unread or previous == "hidden" then messages:ScrollToBottom() end
             unread = false
         end
         shared.updateHeader()
@@ -1176,28 +1184,28 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
     end
 
     stackRow.title = channel.title
-    stackRow.isMinimized = function() return available and state == "minimized" end
+    stackRow.isHidden = function() return available and state == "hidden" end
     if channel.transient then
-        stackRow.isWhisperHidden = function() return state == "minimized" or not manuallyOpen end
+        stackRow.isInWhisperPicker = function() return state == "hidden" or not manuallyOpen end
         stackRow.deleteWhisper = channel.deleteWhisper
     end
-    stackRow.getHiddenMessageMode = function() return options.hiddenMessageMode end
+    stackRow.getNewMessageMode = function() return options.newMessageMode end
     stackRow.toggleNotification = function()
-        if not stackRow.isMinimized() then return end
-        if options.hiddenMessageMode == "notification" then
-            setHiddenMessageMode(options.previousNonNotificationMode == "window" and "window" or "none")
+        if not stackRow.isHidden() then return end
+        if options.newMessageMode == "notification" then
+            setNewMessageMode(options.previousNonNotificationMode == "window" and "window" or "none")
         else
-            setHiddenMessageMode("notification")
+            setNewMessageMode("notification")
         end
     end
-    stackRow.restore = function()
-        if state == "minimized" then
+    stackRow.show = function()
+        if state == "hidden" then
             setChatState(layout.previousState == "floating" and "floating" or "docked")
         end
     end
 
-    local function setHistoryOpen(open)
-        manuallyOpen = open
+    local function setWindowMinimized(minimized)
+        manuallyOpen = not minimized
         if open then
             if unread then messages:ScrollToBottom() end
             unread = false
@@ -1206,8 +1214,8 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
         if channel.transient then shared.updateHeader(true) end
     end
     if channel.transient then
-        stackRow.openWhisper = function()
-            if state == "minimized" then stackRow.restore() else setHistoryOpen(true) end
+        stackRow.showWhisper = function()
+            if state == "hidden" then stackRow.show() else setWindowMinimized(false) end
         end
     end
 
@@ -1218,12 +1226,12 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
         end
         stopOwnedDrag(self)
         if buttonDragged then return end
-        if not available or state == "minimized" then return end
+        if not available or state == "hidden" then return end
         if state == "docked" and adjusting then
-            setChatState("minimized")
+            setChatState("hidden")
             return
         end
-        setHistoryOpen(not window:IsShown())
+        setWindowMinimized(window:IsShown())
     end)
     window:Hide()
     local historyKey, scrollbackLoaded
@@ -1280,8 +1288,8 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
                 updateIdleTimer()
             elseif isEmptyWhisper() then
                 channel.deleteWhisper()
-            elseif not manuallyOpen and state ~= "minimized" and not window:IsShown() then
-                setChatState("minimized")
+            elseif not manuallyOpen and state ~= "hidden" and not window:IsShown() then
+                setChatState("hidden")
             end
         end
         updateIdleTimer = function(activity)
@@ -1290,10 +1298,10 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
             if available and isEmptyWhisper() then
                 layout.idleDeadline = nil
                 layout.emptyDeadline = finiteNumber(layout.emptyDeadline) or now + EMPTY_WHISPER_SECONDS
-                deadline = state == "minimized" and now or layout.emptyDeadline
+                deadline = state == "hidden" and now or layout.emptyDeadline
             else
                 layout.emptyDeadline = nil
-                if available and state ~= "minimized" and not manuallyOpen then
+                if available and state ~= "hidden" and not manuallyOpen then
                     layout.idleDeadline = (not activity and finiteNumber(layout.idleDeadline)) or now + WHISPER_IDLE_SECONDS
                     if not window:IsShown() then deadline = layout.idleDeadline end
                 else
@@ -1316,7 +1324,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
         frame:HookScript("OnHide", contentChanged)
     end
 
-    -- Membership hides the chat without changing its saved placement or open preference.
+    -- Membership can make a chat unavailable without changing its saved placement or open preference.
     local function refreshAvailability()
         local joined = not not channel.isAvailable()
         if available == joined then
@@ -1339,7 +1347,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
         placeChat()
         window:SetShown(defaultWindowShown())
         loadScrollback()
-        if state == "minimized" then shared.updateHeader(true) end
+        if state == "hidden" then shared.updateHeader(true) end
         stack:Regroup(true)
     end
     if channel.membershipEvents then
@@ -1348,8 +1356,8 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
     if not channel.transient then window:RegisterEvent("PLAYER_ENTERING_WORLD") end
 
     local function showNewEntry(entry)
-        if state == "minimized" then
-            if options.hiddenMessageMode ~= "none" then
+        if state == "hidden" then
+            if options.newMessageMode ~= "none" then
                 shared.enqueue(stackRow, function() return formatMessage(entry) end)
             end
             return
@@ -1357,12 +1365,12 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
         if manuallyOpen then return end
         if state == "docked" and adjusting then unread = true; return end
         unread = true
-        if previewFrame == window or options.hiddenMessageMode == "window" then
+        if previewFrame == window or options.newMessageMode == "window" then
             startPreview(window)
             window:Show()
             messages:ScrollToBottom()
             unread = false
-        elseif options.hiddenMessageMode == "notification" then
+        elseif options.newMessageMode == "notification" then
             startPreview(toast)
             if #toastEntries == HISTORY_LIMIT then table.remove(toastEntries, 1) end
             toastEntries[#toastEntries + 1] = entry
@@ -1438,8 +1446,8 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
         if channel.transient then layout.hasMessages = true end
         local key = syncScrollbackKey()
         loadScrollback()
-        if channel.transient and state == "minimized" then
-            -- New activity restores the stack button, not the chat's open preference.
+        if channel.transient and state == "hidden" then
+            -- New activity returns the chat to the stack with its window minimized.
             setChatState("docked", true)
         elseif updateIdleTimer then
             updateIdleTimer(true)
@@ -1462,7 +1470,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
         scrollback.tag(entry)
         if channel.transient and entry.date ~= layout.lastMessageDate then
             layout.lastMessageDate = entry.date
-            if stackRow.isWhisperHidden() then shared.refreshWhispers() end
+            if stackRow.isInWhisperPicker() then shared.refreshWhispers() end
         end
         if not channel.sessionOnly then entry.persisted = scrollback.record(channel.settingsKey, key, entry) end
         appendHistory(entry)
@@ -1562,7 +1570,7 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
         end,
         refreshHistory = refreshHistory,
         placeButton = placeButton,
-        setHiddenMessageMode = setHiddenMessageMode,
+        setNewMessageMode = setNewMessageMode,
         refreshScrollback = function()
             applyHistoryLimit()
             while #history > historyLines do table.remove(history, 1) end
@@ -1587,9 +1595,13 @@ local function initializeOptions(options, persistByDefault, channel, legacyWindo
     end
     options.scrollbackLimit = nil -- The limit now applies globally.
     options.showLastNames = nil
-    if options.hiddenMessageMode == "glow" then options.hiddenMessageMode = "none" end
+    -- Older settings used one preference for both minimized windows and chats in Shared.
+    local mode = options.newMessageMode
+    if mode == nil then mode = options.hiddenMessageMode end
+    if mode == "glow" then mode = "none" end
+    options.newMessageMode = NEW_MESSAGE_MODES[mode] and mode or channel.defaultNewMessageMode or "notification"
+    options.hiddenMessageMode = nil
     if options.previousNonNotificationMode == "glow" then options.previousNonNotificationMode = "none" end
-    if not HIDDEN_MODES[options.hiddenMessageMode] then options.hiddenMessageMode = channel.defaultHiddenMode or "notification" end
     local savedTimeout = options.overrideWindowSeconds ~= false and addon.NormalizeVisibilityTimeout(options.windowSeconds)
     options.windowSeconds = savedTimeout or legacyWindowSeconds or addon.DEFAULT_WINDOW_SECONDS
     options.overrideWindowSeconds = nil
@@ -1762,12 +1774,12 @@ local function createWhisperRouter(stack, shared, global, category, chatControls
         refreshFilters = function()
             for _, contact in ipairs(conversations) do contact.controls.refreshFilters() end
         end,
-        setHiddenMessageMode = function(mode)
-            for _, contact in ipairs(conversations) do contact.controls.setHiddenMessageMode(mode) end
-            if mode == "notification" and mode ~= defaults.hiddenMessageMode then
-                defaults.previousNonNotificationMode = defaults.hiddenMessageMode
+        setNewMessageMode = function(mode)
+            for _, contact in ipairs(conversations) do contact.controls.setNewMessageMode(mode) end
+            if mode == "notification" and mode ~= defaults.newMessageMode then
+                defaults.previousNonNotificationMode = defaults.newMessageMode
             end
-            defaults.hiddenMessageMode = mode
+            defaults.newMessageMode = mode
         end,
         refreshScrollback = function()
             scrollback.configure("whisperSettings", defaults)
@@ -1847,6 +1859,11 @@ loader:SetScript("OnEvent", function(self, _, loadedAddon)
     if type(StackChatDB) ~= "table" then StackChatDB = {} end
 
     if type(StackChatDB.stack) ~= "table" then StackChatDB.stack = {} end
+    if type(StackChatDB.stack.order) == "table" then
+        for index, key in ipairs(StackChatDB.stack.order) do
+            StackChatDB.stack.order[index] = LEGACY_SHARED_ROWS[key] or key
+        end
+    end
     StackChatDB.layoutMode = nil
     if type(StackChatDB.global) ~= "table" then StackChatDB.global = {} end
     local global = StackChatDB.global
@@ -1869,7 +1886,7 @@ loader:SetScript("OnEvent", function(self, _, loadedAddon)
     if type(StackChatDB.scrollback) ~= "table" then StackChatDB.scrollback = {} end
     local scrollback = createScrollback(StackChatDB.scrollback, global)
     local stack = addon.CreateChatStack(StackChatDB.stack, MIN_WIDTH)
-    local shared = addon.CreateMinimizedChat(stack, global, CHAT_TOP_PADDING, longDate)
+    local shared = addon.CreateHiddenChat(stack, global, CHAT_TOP_PADDING, longDate)
     local chatControls = {}
     local function refreshHistories()
         for _, controls in ipairs(chatControls) do controls.refreshHistory() end
@@ -1950,7 +1967,7 @@ loader:SetScript("OnEvent", function(self, _, loadedAddon)
     addon.RegisterChannelPinSettings(category, pinMenu)
     if C_VoiceChat and GetCVarBool then
         addChannel({ key = "transcriptionChat", settingsKey = "transcriptionSettings", title = "Transcription",
-            defaultMinimized = true, defaultHiddenMode = "none", sessionOnly = true, clearOnLeave = true,
+            defaultHidden = true, defaultNewMessageMode = "none", sessionOnly = true, clearOnLeave = true,
             filters = { { "transcripts", "Show voice transcripts (requires speech-to-text)" } },
             isAvailable = function() return StackChatDB.transcriptionSettings.transcripts and GetCVarBool("speechToText") end,
             membershipEvents = { "CVAR_UPDATE" }, events = { CHAT_MSG_VOICE_TEXT = "VOICE_TEXT" },

@@ -2,7 +2,7 @@
 
 This inventory uses the **WoW: Forever** client event list as its baseline. It also lists common numbered channels from other WoW versions where noted. An event in the client API is not a guarantee that a feature is active on every realm or in every game version.
 
-**StackChat window** names the native destination in [`StackChat/LocalChat.lua`](../StackChat/LocalChat.lua). **Not displayed** means StackChat has no route for that event or channel. It doesn't mean Blizzard suppresses it: the stock chat can still show it if **Hide stock WoW chat** is disabled and the appropriate stock filter or channel is enabled. Some rows describe data or separate UI surfaces, not ordinary chat lines. **Shared** is the notification and composer surface for minimized chats, not an additional message source.
+**StackChat window** names the native destination in [`StackChat/LocalChat.lua`](../StackChat/LocalChat.lua). **Not displayed** means StackChat has no route for that event or channel. It doesn't mean Blizzard suppresses it: the stock chat can still show it if **Hide stock WoW chat** is disabled and the appropriate stock filter or channel is enabled. Some rows describe data or separate UI surfaces, not ordinary chat lines. **Shared** is the notification and composer surface for hidden chats, not an additional message source.
 
 **Recommended change** describes the intended behavior; the preceding column shows current routing. A blank cell means no change is recommended.
 
@@ -51,7 +51,7 @@ This inventory uses the **WoW: Forever** client event list as its baseline. It a
 
 ## Channel housekeeping and delivery notices
 
-Mixed-feed chats have a checkbox for each routed message type in their own settings. Turning one off hides its visible history and stops new messages of that type from appearing or notifying; it doesn’t change where the input sends. The **Whispers** settings apply to all whisper windows in either layout. Channel join and leave notices have separate switches; routine status notices about other players remain opt-in.
+Mixed-feed chats have a checkbox for each routed message type in their own settings. Turning one off removes its lines from the displayed history and stops new messages of that type from appearing or notifying; it doesn’t change where the input sends. The **Whispers** settings apply to all whisper windows in either layout. Channel join and leave notices have separate switches; routine status notices about other players remain opt-in.
 
 | Message type | WoW event | Description | StackChat window | Recommended change |
 | --- | --- | --- | --- | --- |
@@ -77,9 +77,9 @@ Mixed-feed chats have a checkbox for each routed message type in their own setti
 | NPC emote | `CHAT_MSG_MONSTER_EMOTE` | Scripted NPC action or narrative line rather than speech. | Local | Toggle NPC emotes independently in Local settings. |
 | NPC whisper | `CHAT_MSG_MONSTER_WHISPER` | Private NPC dialogue to the player, not an addressable character whisper. | Local | Toggle NPC whispers independently in Local settings. |
 | NPC party dialogue | `CHAT_MSG_MONSTER_PARTY` | Scripted NPC dialogue directed to the party. Stock groups this with Party, but StackChat does not. | Local | Toggle NPC party dialogue independently in Local settings. |
-| Boss emote | `CHAT_MSG_RAID_BOSS_EMOTE` | Encounter emote or mechanic warning from a boss or script, not a player's `/rw`. | Encounter | Add a minimized, read-only Encounter chat; keep Blizzard’s on-screen warnings. |
+| Boss emote | `CHAT_MSG_RAID_BOSS_EMOTE` | Encounter emote or mechanic warning from a boss or script, not a player's `/rw`. | Encounter | Add a read-only Encounter chat, hidden by default; keep Blizzard’s on-screen warnings. |
 | Boss whisper | `CHAT_MSG_RAID_BOSS_WHISPER` | Encounter instruction or warning directed to a particular player. | Encounter | Route to Encounter and distinguish personal cues from group-wide ones. |
-| Neutral battleground announcement | `CHAT_MSG_BG_SYSTEM_NEUTRAL` | Match announcement without a faction attribution, such as a start or objective update. | Battleground Updates | Add a minimized, read-only Battleground Updates chat during matches. |
+| Neutral battleground announcement | `CHAT_MSG_BG_SYSTEM_NEUTRAL` | Match announcement without a faction attribution, such as a start or objective update. | Battleground Updates | Add a read-only Battleground Updates chat, hidden by default during matches. |
 | Alliance battleground announcement | `CHAT_MSG_BG_SYSTEM_ALLIANCE` | Match announcement attributed to the Alliance, such as an objective capture. | Battleground Updates | Route to Battleground Updates and retain faction styling. |
 | Horde battleground announcement | `CHAT_MSG_BG_SYSTEM_HORDE` | Match announcement attributed to the Horde, such as an objective capture. | Battleground Updates | Route to Battleground Updates and retain faction styling. |
 | Ping | `CHAT_MSG_PING` | Group coordination ping; the stock marker, sound, and related feedback aren't a text channel. | Not displayed |  |
@@ -100,7 +100,7 @@ StackChat's System Messages window is an explicit event list, not a catch-all. G
 | Own Battle.net broadcast | `CHAT_MSG_BN_INLINE_TOAST_BROADCAST_INFORM` | Confirmation that the player's own Battle.net broadcast/status was sent. | System Messages | Has its own checkbox, off by default. |
 | Battle.net conversation notice | `CHAT_MSG_BN_INLINE_TOAST_CONVERSATION` | Conversation-related inline notice where emitted, not a normal whisper. | System Messages | Make Battle.net conversation notices optional in System Messages. |
 | Guild message of the day | `GUILD_MOTD` | Guild's welcome or announcement text. Stock Guild chat subscribes to this separately. | Guild | Show in Guild as a system-colored line, without triggering an unread alert. |
-| Achievement | `CHAT_MSG_ACHIEVEMENT` | Notice that a player earned an achievement. | Progression | Offer in a read-only Progression chat, minimized by default. |
+| Achievement | `CHAT_MSG_ACHIEVEMENT` | Notice that a player earned an achievement. | Progression | Offer in a read-only Progression chat, hidden by default. |
 | Guild achievement | `CHAT_MSG_GUILD_ACHIEVEMENT` | Achievement announcement to guild members. | Guild | Offer under a separate achievement filter in Guild, off by default. |
 | Guild item looted | `CHAT_MSG_GUILD_ITEM_LOOTED` | Guild announcement about a member obtaining an item, separate from normal loot output. | Guild | Offer under a separate loot-announcement filter in Guild, off by default. |
 | Item loot | `CHAT_MSG_LOOT` | Item acquisition and other loot-related lines delivered on the loot feed. | Loot |  |

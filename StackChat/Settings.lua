@@ -191,10 +191,10 @@ end
 function addon.RegisterSettings(parentCategory, channelTitle, options, controls, channel)
     channel = channel or {}
     local panel, title = createPanel(channelTitle)
-    local hiddenMode = addDropdown(panel, title, "New messages while this chat is hidden", {
+    local newMessageMode = addDropdown(panel, title, "New messages while minimized or hidden", {
         { "Notification", "notification" }, { "Window", "window" }, { "None", "none" },
-    }, function() return options.hiddenMessageMode end, controls.setHiddenMessageMode)
-    local timeout = addDropdown(panel, hiddenMode, "Visibility timeout", VISIBILITY_TIMEOUTS,
+    }, function() return options.newMessageMode end, controls.setNewMessageMode)
+    local timeout = addDropdown(panel, newMessageMode, "Visibility timeout", VISIBILITY_TIMEOUTS,
         function() return options.windowSeconds end,
         function(value) options.windowSeconds = value end)
     local persist = addCheckButton(panel, timeout, "Save scrollback between sessions")
@@ -231,7 +231,7 @@ function addon.RegisterSettings(parentCategory, channelTitle, options, controls,
     end)
     local function refresh()
         refreshPersistence()
-        hiddenMode:SignalUpdate()
+        newMessageMode:SignalUpdate()
         timeout:SignalUpdate()
     end
     panel:SetScript("OnShow", refresh)

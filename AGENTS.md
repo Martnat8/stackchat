@@ -13,7 +13,7 @@
 ## Development and validation
 
 - StackChat targets WoW: Forever interface `16001` and Lua 5.1. Use `nix develop` for Node.js 22, Lua 5.1, Git, Actionlint, and ShellCheck. Local checks are not a substitute for in-game testing.
-- Run `node --test scripts/*.test.mjs`, `node scripts/check-version.mjs`, `lua tests/minimized.lua`, `find StackChat tests -name '*.lua' -exec luac -p {} +`, `actionlint`, and `shellcheck scripts/check-changelog.sh .githooks/pre-commit` as appropriate. Set `TAG=vVERSION` when checking a release tag. Test the release helper only in disposable Git repositories.
+- Run `node --test scripts/*.test.mjs`, `node scripts/check-version.mjs`, `lua tests/chat-visibility.lua`, `find StackChat tests -name '*.lua' -exec luac -p {} +`, `actionlint`, and `shellcheck scripts/check-changelog.sh .githooks/pre-commit` as appropriate. Set `TAG=vVERSION` when checking a release tag. Test the release helper only in disposable Git repositories.
 - Optional pre-commit hook: with the user's permission, enable it using `git config --local core.hooksPath .githooks`. Do not change local config or publish saved settings, credentials, or private player data.
 
 ## Changelog and versioning

@@ -1,4 +1,4 @@
--- Run from the repository root with: lua tests/minimized.lua
+-- Run from the repository root with: lua tests/chat-visibility.lua
 local frames, sent, menu, menuOwner = {}, {}, nil, nil
 local confirmation
 function StaticPopup_ShowCustomGenericConfirmation(data) confirmation = data end
@@ -243,16 +243,21 @@ local function initialize(db)
     end
     frames[1]:fire('OnEvent', 'ADDON_LOADED', 'StackChat')
 end
-local db = { generalChat = { shown = true }, tradeChat = { shown = true, minimized = true },
+local db = { stack = { order = { 'minimizedTools', 'minimizedInput', 'minimizedHeader' } },
+    generalChat = { shown = true }, tradeChat = { shown = true, minimized = true },
     systemChat = { shown = true }, localChat = { minimized = false, shown = true },
-    guildSettings = { hiddenMessageMode = 'glow' }, tradeSettings = { previousNonNotificationMode = 'glow' } }
+    guildSettings = { hiddenMessageMode = 'glow' },
+    tradeSettings = { newMessageMode = 'notification', hiddenMessageMode = 'none', previousNonNotificationMode = 'glow' } }
 initialize(db)
-assert(db.generalChat.state == 'minimized' and db.tradeChat.state == 'minimized' and db.systemChat.state == 'minimized')
+assert(db.generalChat.state == 'hidden' and db.tradeChat.state == 'hidden' and db.systemChat.state == 'hidden')
 assert(db.localChat.state == 'docked' and db.tradeChat.minimized == nil)
 assert(db.global.showLastNames, 'full player names remain the default')
 assert(db.settings.windowSeconds == 10, 'new chats default to a 10-second window timeout')
-assert(db.guildSettings.hiddenMessageMode == 'none' and db.tradeSettings.previousNonNotificationMode == 'none',
+assert(db.guildSettings.newMessageMode == 'none' and db.tradeSettings.previousNonNotificationMode == 'none',
     'legacy Glow choices must not turn into pop-up notifications')
+assert(db.guildSettings.hiddenMessageMode == nil and db.tradeSettings.hiddenMessageMode == nil
+    and db.tradeSettings.newMessageMode == 'notification', 'prefer the new settings key and remove the legacy key')
+assert(table.concat(db.stack.order, ', ') == 'sharedTools, sharedInput, sharedHeader', 'migrate saved Shared row keys')
 local localChat, guild, system, general, trade, input, driver, binding, dropdown, header, sharedTitle, tradeMode, generalMode
 local generalModeDropdown
 for _, f in ipairs(frames) do
@@ -315,7 +320,7 @@ local function listChats(expected)
     assert(dropdown:IsMenuOpen(), 'the intrinsic dropdown should open on mouse-down')
     releaseLeft(dropdown)
     assert(dropdown:IsMenuOpen(), 'releasing the mouse button must not close the dropdown')
-    assert(menu[1].kind == 'title' and menu[1].label == 'Open')
+    assert(menu[1].kind == 'title' and menu[1].label == 'Show')
     local notify = notifyIndex()
     assert(menu[notify - 1].kind == 'divider')
     expected = expected .. ', Encounter, Progression'
@@ -336,14 +341,14 @@ local function pickChat(title, notification, dimmed)
     tick()
 end
 
-local function openHiddenWhispers(...)
+local function openWhisperPicker(...)
     local owner
     for _, f in ipairs(frames) do
         if f.kind == 'DropdownButton' and f.parent.parts[1] and f.parent.parts[1]:GetText() == 'Shared' then owner = f; break end
     end
     assert(owner:IsVisible())
     click(owner)
-    assert(menu[1].kind == 'title' and menu[1].label == 'Open')
+    assert(menu[1].kind == 'title' and menu[1].label == 'Show')
     local found = 0
     for _, item in ipairs(menu) do
         local label = item.label:gsub('^|cff808080(.*)|r$', '%1')
@@ -355,9 +360,9 @@ local function openHiddenWhispers(...)
     owner:CloseMenu()
     action()
     for _, f in ipairs(frames) do
-        if f.name == 'StackChatHiddenWhispers' then assert(f:IsVisible()); return f end
+        if f.name == 'StackChatWhisperPicker' then assert(f:IsVisible()); return f end
     end
-    error('Hidden whispers picker missing')
+    error('Whisper picker missing')
 end
 
 local function visibleWhisperRows(picker)
@@ -374,7 +379,7 @@ end
 assert(dropdown:IsVisible() and sharedTitle:IsVisible() and headerOffset() > offset(localChat))
 for _, chat in ipairs({localChat, guild}) do
     assert(not chat:IsVisible() and chatButton(chat):IsVisible() and placementOf(chat).h == 1,
-        'docked history starts collapsed with its button visible for new and existing layouts')
+        'docked windows start minimized with their buttons visible for new and existing layouts')
 end
 assert(not general.shown and not trade.shown and not system.shown)
 for _, chat in ipairs({system, general, trade}) do
@@ -382,22 +387,29 @@ for _, chat in ipairs({system, general, trade}) do
 end
 listChats('System Messages, Loot, General, Trade')
 pickChat('General', true)
-assert(db.generalSettings.hiddenMessageMode == 'none' and db.generalChat.state == 'minimized')
-assert(db.tradeSettings.hiddenMessageMode == 'notification' and not gb:IsVisible())
+assert(db.generalSettings.newMessageMode == 'none' and db.generalChat.state == 'hidden')
+assert(db.tradeSettings.newMessageMode == 'notification' and not gb:IsVisible())
 generalModeDropdown:GetParent():fire('OnShow')
 assert(generalModeDropdown:GetText() == 'None' and not generalMode.glow, 'Settings must reflect a change from Shared')
+assert(generalModeDropdown.points.TOPLEFT[1]:GetText() == 'New messages while minimized or hidden')
 pickChat('General', true, true)
-assert(db.generalSettings.hiddenMessageMode == 'notification' and db.generalChat.state == 'minimized')
+assert(db.generalSettings.newMessageMode == 'notification' and db.generalChat.state == 'hidden')
 contextAction(dropdown, 'Unlock', 'Unlock')
 assert(guild.shown and not general.shown)
-click(lb); tick(); assert(db.localChat.state == 'minimized' and not localChat.shown and not lb:IsVisible() and placementOf(localChat).h == 0)
+click(lb); tick(); assert(db.localChat.state == 'hidden' and not localChat.shown and not lb:IsVisible() and placementOf(localChat).h == 0)
 listChats('Local, System Messages, Loot, General, Trade')
 pickChat('Local')
 assert(db.localChat.state == 'docked' and localChat.shown and lb:IsVisible())
--- A reorder drag releases without toggling minimized state.
+-- A reorder drag releases without hiding the chat.
 x, y = 0, 800; lb:fire('OnMouseDown', 'LeftButton'); y = 200
 lb:fire('OnMouseUp', 'LeftButton'); lb:fire('OnClick', 'LeftButton'); assert(db.localChat.state == 'docked')
-contextAction(lb, 'Lock', 'Lock, ---, Minimize, Undock')
+contextAction(lb, 'Lock', 'Lock, ---, Hide, Undock')
+click(lb); tick()
+assert(db.localChat.state == 'docked' and not localChat:IsVisible() and lb:IsVisible(),
+    'minimizing a docked window keeps its chat button')
+listChats('System Messages, Loot, General, Trade')
+click(lb); tick()
+assert(db.localChat.state == 'docked' and localChat:IsVisible(), 'the chat button reopens a minimized window')
 
 local toast, position
 for _, f in ipairs(frames) do
@@ -503,22 +515,22 @@ listChats('System Messages, Loot, Trade')
 tradeMode.none('none')
 channel(trade, 'unread', 2); assert(not toast.shown and sharedBg.alpha == 0 and not highlighted())
 pickChat('Trade', true, true)
-assert(db.tradeSettings.hiddenMessageMode == 'notification' and sharedBg.alpha == 0)
+assert(db.tradeSettings.newMessageMode == 'notification' and sharedBg.alpha == 0)
 channel(trade, 'shown after enabling', 2); channel(trade, 'queued after enabling', 2)
 assert(toast:IsVisible() and toastText.text == '[Sender] shown after enabling')
 pickChat('Trade', true)
-assert(db.tradeSettings.hiddenMessageMode == 'none' and not toast.shown and sharedBg.alpha == 0)
+assert(db.tradeSettings.newMessageMode == 'none' and not toast.shown and sharedBg.alpha == 0)
 tradeMode.window('window')
 pickChat('Trade', true, true)
-assert(db.tradeSettings.hiddenMessageMode == 'notification')
+assert(db.tradeSettings.newMessageMode == 'notification')
 pickChat('Trade', true)
-assert(db.tradeSettings.hiddenMessageMode == 'window' and db.tradeChat.state == 'minimized')
-channel(trade, 'minimized alert', 2); tick()
-assert(db.tradeChat.state == 'minimized' and not trade.shown and not tb:IsVisible() and toast.shown)
+assert(db.tradeSettings.newMessageMode == 'window' and db.tradeChat.state == 'hidden')
+channel(trade, 'hidden alert', 2); tick()
+assert(db.tradeChat.state == 'hidden' and not trade.shown and not tb:IsVisible() and toast.shown)
 pickChat('Trade')
 assert(db.tradeChat.state == 'docked' and trade.shown and placementOf(trade) == tradeRow and not toast.shown)
 
-contextAction(gb, 'Undock', 'Unlock, ---, Minimize, Undock'); tick()
+contextAction(gb, 'Undock', 'Unlock, ---, Hide, Undock'); tick()
 local floating = placementOf(general)
 local grip, titleHandle = child(general, 'Button'), child(gb, 'Frame')
 local generalInput = child(chatHost, 'EditBox')
@@ -546,12 +558,12 @@ assert(db.generalChat.floating.x == 590 and db.generalChat.floating.y == -86)
 assert(db.generalChat.floating.width == 260 and db.generalChat.floating.height == 180)
 
 -- Locking one pop-out must stop its drag without changing the stack or another pop-out.
-contextAction(tb, 'Undock', 'Unlock, ---, Minimize, Undock'); tick()
+contextAction(tb, 'Undock', 'Unlock, ---, Hide, Undock'); tick()
 local tradeFloating, tradeGrip = placementOf(trade), child(trade, 'Button')
 assert(tradeFloating ~= floating and tradeGrip:IsVisible())
 local localGrip = child(localChat, 'Button')
 titleHandle:fire('OnMouseDown', 'LeftButton'); assert(floating.moving)
-contextAction(gb, 'Lock', 'Lock, ---, Minimize, Dock')
+contextAction(gb, 'Lock', 'Lock, ---, Hide, Dock')
 assert(not floating.moving and not floating.movable and not floating.resizable and not grip:IsVisible())
 assert(tradeFloating.movable and tradeFloating.resizable and tradeGrip:IsVisible() and not localGrip:IsVisible())
 assert(db.generalChat.floating.adjusting == false and db.tradeChat.floating.adjusting == true)
@@ -560,9 +572,9 @@ assert(not floating.moving and not floating.sizing)
 contextAction(dropdown, 'Unlock', 'Unlock')
 assert(localGrip:IsVisible() and not grip:IsVisible() and tradeGrip:IsVisible())
 contextAction(dropdown, 'Lock', 'Lock')
-contextAction(tb, 'Dock', 'Lock, ---, Minimize, Dock'); tick()
+contextAction(tb, 'Dock', 'Lock, ---, Hide, Dock'); tick()
 assert(not localGrip:IsVisible() and not grip:IsVisible())
--- A left click hides history, not the floating state or its controls.
+-- A left click minimizes the window without changing its floating placement or controls.
 click(gb); tick()
 assert(db.generalChat.state == 'floating' and not generalHistory:IsVisible() and not grip:IsVisible())
 assert(floating.shown and gb:IsVisible() and titleHandle:IsVisible() and generalBg.alpha == 0)
@@ -585,7 +597,7 @@ gb:fire('OnUpdate', 11); assert(generalBg.alpha == .1 and floatingToast.alpha ==
 gb:fire('OnUpdate', 1)
 assert(not floatingToast.shown and not general.shown and gb:IsVisible() and titleHandle:IsVisible() and generalBg.alpha == 0)
 
-contextAction(gb, 'Unlock', 'Unlock, ---, Minimize, Dock')
+contextAction(gb, 'Unlock', 'Unlock, ---, Hide, Dock')
 assert(not general.shown and floating.movable and floating.resizable and not localGrip:IsVisible(),
     'Unlock only affects that floating chat and does not force its history open')
 generalMode.none('none')
@@ -593,7 +605,7 @@ channel(general, 'quiet floating message', 1)
 assert(gb:IsVisible() and generalBg.alpha == 0 and sharedBg.alpha == 0 and not floatingToast.shown)
 click(gb); assert(generalHistory:IsVisible() and generalBg.alpha == .2)
 click(gb); assert(not general.shown and gb:IsVisible())
-contextAction(gb, 'Lock', 'Lock, ---, Minimize, Dock')
+contextAction(gb, 'Lock', 'Lock, ---, Hide, Dock')
 assert(not floating.movable and not floating.resizable and not localGrip:IsVisible())
 generalMode.window('window')
 channel(general, 'floating preview', 1)
@@ -603,20 +615,20 @@ gb:fire('OnUpdate', .15); assert(generalBg.alpha == .1 and general.alpha == .5)
 gb:fire('OnUpdate', 11.85); assert(not general.shown and gb:IsVisible() and generalBg.alpha == 0)
 click(gb); assert(generalHistory:IsVisible())
 
--- Minimize from floating: hide all chrome, keep geometry, redirect and retain the draft.
+-- Hide a floating chat: remove its controls, keep its geometry, and move the draft to Shared.
 partyInput:Show(); partyInput:SetFocus(); partyInput:SetText('floating draft'); partyInput:SetCursorPosition(3)
 partyInput:fire('OnTabPressed')
 assert(generalInput:IsVisible() and generalInput:GetText() == 'floating draft')
 chatHost:HookScript('OnHide', function()
     assert(not gb:IsVisible() and not titleHandle:IsVisible() and not generalHistory:IsVisible())
 end)
-contextAction(gb, 'Minimize', 'Unlock, ---, Minimize, Dock'); tick()
-assert(db.generalChat.state == 'minimized' and db.generalChat.previousState == 'floating')
+contextAction(gb, 'Hide', 'Unlock, ---, Hide, Dock'); tick()
+assert(db.generalChat.state == 'hidden' and db.generalChat.previousState == 'floating')
 assert(not gb:IsVisible() and not titleHandle:IsVisible() and not generalHistory:IsVisible())
 assert(input:IsVisible() and input:GetText() == 'floating draft' and input:GetCursorPosition() == 3)
 listChats('System Messages, Loot, General')
-channel(general, 'minimized again', 1)
-assert(toast.shown and toastText.text == '[Sender] minimized again' and not floating.shown)
+channel(general, 'hidden again', 1)
+assert(toast.shown and toastText.text == '[Sender] hidden again' and not floating.shown)
 pickChat('General')
 assert(db.generalChat.state == 'floating' and placementOf(general) == floating and generalHistory:IsVisible() and not toast.shown)
 assert(floating:GetWidth() == 260 and floating:GetHeight() == 180 and floating:GetLeft() == 590 and floating:GetTop() == 814)
@@ -624,7 +636,7 @@ assert(not grip:IsVisible() and not floating.movable and not floating.resizable,
 assert(generalInput:IsVisible() and generalInput:GetText() == 'floating draft' and not input:IsVisible())
 generalInput:fire('OnEscapePressed')
 
-contextAction(general, 'Dock', 'Unlock, ---, Minimize, Dock'); tick()
+contextAction(general, 'Dock', 'Unlock, ---, Hide, Dock'); tick()
 assert(general:GetParent() == chatHost and gb:GetParent() == chatHost and generalInput:GetParent() == chatHost,
     'docking must keep the window, button, and composer under their live host')
 assert(generalHistory:IsVisible() and gb:IsVisible() and titleHandle:IsVisible(), 'the locked chat must render in the stack')
@@ -641,16 +653,16 @@ assert(generalBg.points.BOTTOMRIGHT[1] == floatingToast and generalBg.points.BOT
 gb:fire('OnUpdate', 12); tick(); assert(not floatingToast.shown)
 contextAction(gb, 'Undock'); tick()
 assert(not generalHistory:IsVisible() and gb:IsVisible() and titleHandle:IsVisible() and not floating.movable)
-contextAction(gb, 'Dock', 'Unlock, ---, Minimize, Dock'); tick()
+contextAction(gb, 'Dock', 'Unlock, ---, Hide, Dock'); tick()
 assert(placementOf(general) == originalRow and originalRow.h == 1 and not generalHistory:IsVisible())
 assert(not floating.shown and gb:IsVisible() and titleHandle:IsVisible())
 click(gb); assert(generalHistory:IsVisible())
-contextAction(gb, 'Minimize', 'Unlock, ---, Minimize, Undock'); tick()
+contextAction(gb, 'Hide', 'Unlock, ---, Hide, Undock'); tick()
 assert(db.generalChat.previousState == 'docked')
 pickChat('General')
 assert(db.generalChat.state == 'docked' and placementOf(general) == originalRow and generalHistory:IsVisible())
 pickChat('System Messages')
-assert(dropdown:IsVisible(), 'Shared stays visible while Loot is still minimized')
+assert(dropdown:IsVisible(), 'Shared stays visible while Loot is still hidden')
 pickChat('Loot')
 pickChat('Encounter')
 pickChat('Progression')
@@ -660,17 +672,17 @@ assert(not dropdown:IsVisible() and not dropdown:IsMenuOpen())
 contextAction(gb, 'Undock'); tick()
 assert(placementOf(general) == floating and floating:GetWidth() == 260 and floating:GetHeight() == 180)
 assert(floating:GetLeft() == 590 and floating:GetTop() == 814 and not grip:IsVisible() and not floating.movable)
-contextAction(gb, 'Minimize'); tick()
+contextAction(gb, 'Hide'); tick()
 initialize(db)
 general = nil
-assert(db.generalChat.state == 'minimized' and db.generalChat.previousState == 'floating' and db.tradeChat.state == 'docked')
+assert(db.generalChat.state == 'hidden' and db.generalChat.previousState == 'floating' and db.tradeChat.state == 'docked')
 for _, f in ipairs(frames) do
     if f.kind == 'DropdownButton' and f.parent.parts[1] and f.parent.parts[1].text == 'Shared' then dropdown = f end
     if f.events.CHAT_MSG_CHANNEL and not general then general = f end
     if f.scripts.OnUpdate and f.parent == UIParent then driver = f end
 end
 pickChat('General', true)
-assert(db.generalSettings.hiddenMessageMode == 'window' and db.generalChat.state == 'minimized',
+assert(db.generalSettings.newMessageMode == 'window' and db.generalChat.state == 'hidden',
     'restore the last non-Notification setting after reload')
 pickChat('General', true, true)
 pickChat('General')
@@ -695,7 +707,7 @@ for _, f in ipairs(frames) do
 end
 floating = placementOf(general)
 assert(not floating.movable and not floating.resizable)
-contextAction(chatButton(general), 'Unlock', 'Unlock, ---, Minimize, Dock')
+contextAction(chatButton(general), 'Unlock', 'Unlock, ---, Hide, Dock')
 initialize(db)
 for _, f in ipairs(frames) do
     if f.events.CHAT_MSG_CHANNEL then general = f; break end
@@ -771,7 +783,7 @@ do
             if f.events[event] then f:fire('OnEvent', event, ...) end
         end
     end
-    assert(not partyButton:IsVisible() and not guildButton:IsVisible(), 'solo, unguilded startup must hide both chats')
+    assert(not partyButton:IsVisible() and not guildButton:IsVisible(), 'neither chat is available when solo and unguilded')
     assert(placementOf(party).h == 0 and placementOf(guildChat).h == 0, 'unavailable chats must leave no gap')
     composerBinding:fire('OnClick', 'LeftButton')
     localComposer:fire('OnTabPressed')
@@ -819,19 +831,19 @@ do
     assert(guildChat:IsVisible() and guildButton:IsVisible() and placementOf(guildChat) == guildFloat)
     assert(guildFloat:GetLeft() == guildX and guildFloat:GetTop() == guildY and guildFloat:GetWidth() == guildW and guildFloat:GetHeight() == guildH and not guildFloat.movable)
 
-    contextAction(guildButton, 'Minimize'); tick()
+    contextAction(guildButton, 'Hide'); tick()
     listChats('Guild, System Messages, Loot, General, Trade')
     emit('CHAT_MSG_GUILD', 'guild message', 'Member')
     assert(sharedToast:IsVisible())
     click(dropdown)
     inGuild = false; emit('PLAYER_GUILD_UPDATE', 'player')
-    assert(not dropdown:IsMenuOpen() and not sharedToast:IsVisible() and membershipDB.guildChat.state == 'minimized')
+    assert(not dropdown:IsMenuOpen() and not sharedToast:IsVisible() and membershipDB.guildChat.state == 'hidden')
     emit('CHAT_MSG_GUILD', 'no longer a member', 'Member')
     assert(not sharedToast:IsVisible())
     listChats('System Messages, Loot, General, Trade')
     inGuild = true; emit('PLAYER_ENTERING_WORLD')
     listChats('Guild, System Messages, Loot, General, Trade')
-    assert(not guildButton:IsVisible() and membershipDB.guildChat.state == 'minimized')
+    assert(not guildButton:IsVisible() and membershipDB.guildChat.state == 'hidden')
 end
 
 do
@@ -843,8 +855,8 @@ do
     for _, title in ipairs({'Local', 'Guild', 'Party', 'System Messages', 'Loot', 'General', 'Trade', 'Whispers'}) do
         assert(registered[title], 'missing settings category: ' .. title)
     end
-    assert(lootDB.lootChat.state == 'minimized')
-    assert(lootDB.lootSettings.hiddenMessageMode == 'notification')
+    assert(lootDB.lootChat.state == 'hidden')
+    assert(lootDB.lootSettings.newMessageMode == 'notification')
 
     local lootChat, systemChat, sharedToast
     for _, f in ipairs(frames) do
@@ -905,6 +917,7 @@ do
     local localTimeout = assert(durationDropdown('Local', 'Visibility timeout'))
     local guildTimeout = assert(durationDropdown('Guild', 'Visibility timeout'))
     local whisperTimeout = assert(durationDropdown('Whispers', 'Visibility timeout'))
+    assert(timeoutDB.settings.newMessageMode == 'window' and timeoutDB.settings.hiddenMessageMode == nil)
     assert(timeoutDB.global.windowSeconds == nil and timeoutDB.settings.overrideWindowSeconds == nil
         and timeoutDB.guildSettings.overrideWindowSeconds == nil and timeoutDB.whisperSettings.overrideWindowSeconds == nil)
     assert(localTimeout:GetText() == '30s' and localTimeout:IsEnabled(), 'inherit the old effective value, not an inactive override')
@@ -1028,7 +1041,7 @@ do
     clickLink(toast); assert(tooltip[4] == toast)
 
     openChat:fire('OnClick', 'LeftButton')
-    contextAction(chatButton(localWindow), 'Minimize')
+    contextAction(chatButton(localWindow), 'Hide')
     assert(sharedComposer:HasFocus() and not composer:IsVisible())
     shift = true
     bagClick(); assert(sharedComposer:GetText() == itemLink and splits == 1)
@@ -1107,7 +1120,7 @@ do
         'stock whisper actions must not use the StackChat menu owner as an edit box')
     history:fire('OnHyperlinkLeave')
     localWindow:fire('OnMouseUp', 'RightButton')
-    assert(menu and menuLabels(menu) == 'Unlock, ---, Minimize, Undock', 'ordinary right-click should still open the layout menu')
+    assert(menu and menuLabels(menu) == 'Unlock, ---, Hide, Undock', 'ordinary right-click should still open the layout menu')
     menu = nil
 
     localWindow:fire('OnEvent', 'CHAT_MSG_MONSTER_SAY', 'growl', 'Angry Wolf')
@@ -1153,7 +1166,7 @@ do
     setLastNames(true)
     assert(toast.parts[1]:GetText() == fullPlayerLink .. ' says: hello', 'redraw docked toasts immediately')
     setLastNames(false)
-    contextAction(chatButton(localWindow), 'Minimize'); incoming()
+    contextAction(chatButton(localWindow), 'Hide'); incoming()
     assert(sharedToast:IsVisible() and sharedToast.parts[1]:GetText() == playerLink .. ' says: hello')
     sharedToast:fire('OnHyperlinkClick', payload, playerLink, 'RightButton')
     assert(nativeClick[4] == sharedToast)
@@ -1228,7 +1241,7 @@ do
         local previewDB = {
             stack = { maxHeight = bounds.maxHeight or 10000 }, global = { buttonCorner = bounds.corner },
             localChat = { stackHeight = bounds.stackHeight, height = bounds.height },
-            settings = { hiddenMessageMode = 'notification' },
+            settings = { newMessageMode = 'notification' },
         }
         initialize(previewDB)
         local chat, preview
@@ -1360,9 +1373,9 @@ do
         for _, f in ipairs(frames) do
             if f.kind == 'DropdownButton' and f.parent.parts[1] and f.parent.parts[1]:GetText() == 'Shared' then
                 click(f)
-                local restore = menuAction(title, 2, notifyIndex() - 2)
+                local showChat = menuAction(title, 2, notifyIndex() - 2)
                 f:CloseMenu()
-                restore()
+                showChat()
                 assert(window:IsVisible())
                 return
             end
@@ -1375,7 +1388,7 @@ do
         for i, text in ipairs(expected) do assert(frame.messages[i]:find(text, 1, true), frame.messages[i]) end
     end
     local db = { global = { showLastNames = false },
-        guildSettings = { hiddenMessageMode = 'none', showLastNames = true, scrollbackLimit = 4 } }
+        guildSettings = { newMessageMode = 'none', showLastNames = true, scrollbackLimit = 4 } }
     initialize(db)
     local saved = db.scrollback
     assert(next(saved) == nil and not conversation('John'))
@@ -1469,14 +1482,14 @@ do
     assert(reloadedLimit:GetText() == '2', 'the global limit survives reload and prefills the field')
     setLimit(50)
     advance(1) -- Let the limit change write before testing the next batch.
-    assert(not conversation('John') and reads == 0, 'hidden histories must not be formatted on startup')
+    assert(not conversation('John') and reads == 0, 'minimized windows must not format history on startup')
     local guildHistory, guildWindow = historyFor('CHAT_MSG_GUILD')
     local partyHistory, partyWindow = historyFor('CHAT_MSG_PARTY')
     local lootHistory, lootWindow = historyFor('CHAT_MSG_LOOT')
     local localHistory, localWindow = historyFor('CHAT_MSG_SAY')
     emit('CHAT_MSG_GUILD', 'B-guild-evening', 'Sender')
     contains(guildHistory, 'B-guild-evening')
-    assert(reads == 0, 'receiving in a hidden chat must not load old history')
+    assert(reads == 0, 'receiving a message while the window is minimized must not load old history')
     click(chatButton(guildWindow))
     contains(guildHistory, 'A-guild-1', '[Sender]|h A-guild-2', '---', 'B-guild-evening')
     local function hasColor(frame, line, r, g, b)
@@ -1617,14 +1630,14 @@ do
     legacyEntry.text = 'old history'
 
     emit('CHAT_MSG_WHISPER', 'floated history', 'Floating Contact')
-    emit('CHAT_MSG_WHISPER', 'minimized history', 'Shared Contact')
+    emit('CHAT_MSG_WHISPER', 'hidden chat history', 'Shared Contact')
     today = '261209'
-    emit('CHAT_MSG_BN_WHISPER', 'hidden history', 'Battle.net Contact', 41)
+    emit('CHAT_MSG_BN_WHISPER', 'minimized window history', 'Battle.net Contact', 41)
     local _, floatWindow, floatButton = conversation('Floating Contact')
-    local _, minWindow, minButton = conversation('Shared Contact')
+    local _, hiddenWindow, hiddenButton = conversation('Shared Contact')
     contextAction(floatButton, 'Undock')
     click(floatButton)
-    contextAction(minButton, 'Minimize')
+    contextAction(hiddenButton, 'Hide')
     contextAction(legacyButton, 'Unlock')
     x, y = 0, 200; pressLeft(legacyButton); y = 800; releaseLeft(legacyButton)
     contextAction(legacyButton, 'Lock')
@@ -1637,13 +1650,21 @@ do
     titleHandle:fire('OnMouseUp', 'LeftButton')
     advance(1)
     for _, record in ipairs(layouts.whisperWindows[character]) do
-        if record.title == 'Shared Contact' then record.layout.lastMessageDate, record.layout.hasMessages = nil, nil end
+        if record.title == 'Shared Contact' then
+            record.layout.lastMessageDate, record.layout.hasMessages = nil, nil
+            record.layout.state, record.layout.stackAfter = 'minimized', 'minimizedHeader' -- Older saved layout.
+        end
     end
 
     initialize(layouts)
+    for _, record in ipairs(layouts.whisperWindows[character]) do
+        if record.title == 'Shared Contact' then
+            assert(record.layout.state == 'hidden' and record.layout.stackAfter == 'sharedHeader')
+        end
+    end
     legacyHistory, legacyWindow, legacyButton = conversation('Legacy Contact')
     assert(legacyButton:IsVisible() and not legacyWindow:IsVisible() and #legacyHistory.messages == 0,
-        'restore the docked conversation collapsed and defer loading its history')
+        'restore the docked conversation with its window minimized and defer loading its history')
     click(legacyButton)
     contains(legacyHistory, 'old history')
     _, localRow = historyFor('CHAT_MSG_SAY')
@@ -1653,22 +1674,22 @@ do
         and placementOf(restoredFloat).points.TOPLEFT[3] == 525)
     click(restoredFloatButton)
     contains(floatHistory, 'floated history')
-    local minHistory, restoredMin, restoredMinButton = conversation('Shared Contact')
-    assert(not restoredMinButton:IsVisible() and #minHistory.messages == 0)
-    local picker = openHiddenWhispers('Shared Contact', 'Battle.net Contact')
+    local hiddenHistory, hiddenChatWindow, hiddenChatButton = conversation('Shared Contact')
+    assert(not hiddenChatButton:IsVisible() and #hiddenHistory.messages == 0)
+    local picker = openWhisperPicker('Shared Contact', 'Battle.net Contact')
     local rows = visibleWhisperRows(picker)
     assert(#rows == 2 and rows[1].parts[1]:GetText() == 'Battle.net Contact' and rows[2].parts[1]:GetText() == 'Shared Contact',
-        'include closed and minimized histories, exclude open histories, and sort newest first')
+        'include minimized and hidden chats, exclude open histories, and sort newest first')
     assert(rows[1].parts[2]:GetText() == '9 décembre 2026' and rows[2].parts[2]:GetText() == '8 décembre 2026')
-    assert(#minHistory.messages == 0, 'reading the date must not load the history')
-    assert(not child(rows[1], 'CheckButton') and not child(rows[2], 'CheckButton'), 'hidden whispers have no per-contact alert control')
+    assert(#hiddenHistory.messages == 0, 'reading the date must not load the history')
+    assert(not child(rows[1], 'CheckButton') and not child(rows[2], 'CheckButton'), 'whisper picker entries have no per-contact alert control')
     click(rows[2])
-    assert(restoredMin:IsVisible() and not picker:IsVisible())
-    contains(minHistory, 'minimized history')
+    assert(hiddenChatWindow:IsVisible() and not picker:IsVisible())
+    contains(hiddenHistory, 'hidden chat history')
     local battleHistory, battleWindow, battleButton = conversation('Battle.net Contact')
     assert(battleButton:IsVisible() and not battleWindow:IsVisible() and #battleHistory.messages == 0)
     click(battleButton)
-    contains(battleHistory, 'hidden history')
+    contains(battleHistory, 'minimized window history')
 
     -- Reply to a restored Battle.net contact without needing another incoming whisper.
     local oldBNCount, oldBNSend = BNGetNumFriends, BNSendWhisper
@@ -1694,12 +1715,12 @@ do
     assert(recipient == 42, 'resolve the current account ID, not the ID from the previous session')
     BNGetNumFriends, BNSendWhisper = oldBNCount, oldBNSend
 
-    contextAction(restoredMinButton, 'Minimize')
-    contextAction(battleButton, 'Minimize')
+    contextAction(hiddenChatButton, 'Hide')
+    contextAction(battleButton, 'Hide')
     advance(1)
     local histories = layouts.scrollback.whisperSettings.chats
     local historyKey = 'Player-Layout/bn:stablefriend#1234'
-    assert(histories[historyKey][1].text == 'hidden history')
+    assert(histories[historyKey][1].text == 'minimized window history')
     emit('CHAT_MSG_BN_WHISPER', 'saved before deletion', 'Battle.net Contact', 41)
     local savedCount = #histories[historyKey]
     emit('CHAT_MSG_BN_WHISPER', 'queued before deletion', 'Battle.net Contact', 41)
@@ -1710,7 +1731,7 @@ do
     assert(battleButton:IsVisible() and not battleWindow:IsVisible() and battleInput:HasFocus(),
         'incoming Battle.net whispers restore the chat button and its local reply composer')
     battleInput:SetText('draft for the conversation being deleted')
-    picker = openHiddenWhispers('Battle.net Contact', 'Shared Contact')
+    picker = openWhisperPicker('Battle.net Contact', 'Shared Contact')
     local deleteButton = child(whisperRow(picker, 'Battle.net Contact'), 'Button')
     assert(deleteButton:GetText() == 'Delete')
     click(deleteButton)
@@ -1750,7 +1771,7 @@ do
     ChatTypeInfo.GUILD, ChatTypeInfo.WHISPER_INFORM, C_ChatInfo.GetColorForChatType = oldGuildColor, oldWhisperColor, oldColorAPI
 end
 
--- Separate whispers expire after an hour hidden and idle, even across layout previews or reloads.
+-- Minimized whisper windows auto-hide after an idle hour, even across layout previews or reloads.
 do
     local oldTimer, oldUtil, oldRealm, oldTime, oldDate = C_Timer, ChatFrameUtil, GetNormalizedRealmName, time, date
     local oldGUID, oldBattleNet = UnitGUID, C_BattleNet
@@ -1814,7 +1835,7 @@ do
 
     emit('CHAT_MSG_WHISPER', 'hello', 'John Tauren'); tick()
     local john, button = findConversation('John Tauren')
-    assert(john and button:IsVisible() and not john:IsVisible() and offset(john), 'a new chat must join the stack hidden')
+    assert(john and button:IsVisible() and not john:IsVisible() and offset(john), 'a new chat must join the stack with its window minimized')
     local toast
     for _, f in ipairs(frames) do if f.parent == john.parent and f.hyperlinks then toast = f end end
     assert(toast:IsVisible() and toast.parts[1]:GetText():find('hello', 1, true), 'first whisper should be a notification')
@@ -1829,23 +1850,23 @@ do
     assert(john:IsVisible() and #history.messages == 2 and history.messages[1]:find('hello', 1, true)
         and history.messages[2]:find('hello back', 1, true))
     advance(3600)
-    assert(john:IsVisible(), 'a visible conversation must not minimize')
+    assert(john:IsVisible(), 'a visible conversation must not be hidden')
     click(button); advance(3599)
-    assert(button:IsVisible() and not john:IsVisible(), 'the full hour starts when the chat is hidden')
+    assert(button:IsVisible() and not john:IsVisible(), 'the full hour starts when the window is minimized')
     contextAction(button, 'Unlock')
     assert(john:IsVisible(), 'stack adjustment temporarily shows chat windows')
     advance(1)
-    assert(john:IsVisible(), 'defer minimizing while the stack is unlocked')
+    assert(john:IsVisible(), 'defer auto-hide while the stack is unlocked')
     contextAction(button, 'Lock'); advance(0)
     assert(not button:IsVisible(), 'locking must not restart an expired whisper timer')
     emit('CHAT_MSG_WHISPER', 'welcome back', 'John Tauren-Realm'); tick()
     assert(button:IsVisible() and not john:IsVisible(), 'an incoming whisper restores the existing stack button, not the window')
     assert(toast:IsVisible() and toast.parts[1]:GetText():find('welcome back', 1, true), 'the alert appears in the stack')
     advance(3599)
-    assert(button:IsVisible(), 'restoring the chat starts a fresh idle hour')
+    assert(button:IsVisible(), 'returning to the stack starts a fresh idle hour')
     advance(1)
-    assert(not button:IsVisible(), 'the restored chat still minimizes after another idle hour')
-    local picker = openHiddenWhispers('John Tauren')
+    assert(not button:IsVisible(), 'the shown chat still auto-hides after another idle hour')
+    local picker = openWhisperPicker('John Tauren')
     click(whisperRow(picker, 'John Tauren'))
     assert(john:IsVisible() and #history.messages == 3, 'Shared should restore the original and new history')
     assert(history.messages[3]:find('welcome back', 1, true))
@@ -1883,7 +1904,7 @@ do
     assert(bnComposer:HasFocus() and not bn:IsVisible())
     bnComposer:SetText('BN reply'); bnComposer:fire('OnEnterPressed')
     assert(bnSent[1] == 42 and bnSent[2] == 'BN reply')
-    picker = openHiddenWhispers('Battle.net Friend')
+    picker = openWhisperPicker('Battle.net Friend')
     assert(whisperRow(picker, 'Battle.net Friend').parts[2]:GetText() == 'Dec 10 2026')
     today = '261211'
     emit('CHAT_MSG_BN_WHISPER_INFORM', 'BN reply', 'Renamed Friend', 42)
@@ -1898,8 +1919,8 @@ do
     advance(1799)
     assert(restoredBNButton:IsVisible() and not restoredBN:IsVisible())
     advance(1)
-    assert(not restoredBNButton:IsVisible(), 'reload must not restart the idle hour for a hidden whisper')
-    picker = openHiddenWhispers('Battle.net Friend')
+    assert(not restoredBNButton:IsVisible(), 'reload must not restart the idle hour for a minimized whisper window')
+    picker = openWhisperPicker('Battle.net Friend')
     local restoredRow = whisperRow(picker, 'Battle.net Friend')
     assert(restoredRow.parts[2]:GetText() == 'Dec 11 2026', 'the outgoing date survives reload with scrollback disabled')
     emit('CHAT_MSG_BN_WHISPER_INFORM', '', 'Renamed Friend', 42)
@@ -1908,7 +1929,7 @@ do
     emit('CHAT_MSG_BN_WHISPER_INFORM', 'sent after reload', 'Renamed Friend', 42); tick()
     assert(restoredBNButton:IsVisible() and not restoredBN:IsVisible() and not findConversation('Renamed Friend'),
         'a sent whisper restores the same chat to the stack after reload')
-    assert(restoredRow.parts[2]:GetText() == 'Dec 12 2026', 'the closed conversation stays listed with the updated date')
+    assert(restoredRow.parts[2]:GetText() == 'Dec 12 2026', 'the minimized conversation stays listed with the updated date')
     click(restoredRow)
     assert(restoredBN:IsVisible(), 'Shared can still open the conversation after it returns to the stack')
     assert(child(restoredBN, 'ScrollingMessageFrame').messages[1]:find('sent after reload', 1, true))
@@ -1916,7 +1937,7 @@ do
     today = '261212'
     for i = 1, 9 do emit('CHAT_MSG_WHISPER', 'hi', 'Contact ' .. i) end
     ChatFrameUtil.SendTellWithMessage('No Messages', 'unsent draft')
-    picker = openHiddenWhispers('Contact 1', 'Contact 9', 'No Messages')
+    picker = openWhisperPicker('Contact 1', 'Contact 9', 'No Messages')
     assert(#visibleWhisperRows(picker) == 8 and not whisperRow(picker, 'Contact 9'))
     picker:fire('OnMouseWheel', -1)
     assert(whisperRow(picker, 'No Messages').parts[2]:GetText() == '—', 'an unsent draft has no message date')
@@ -1930,28 +1951,28 @@ do
     end
     local draftTimer = timers[#timers]
     assert(isRemembered('No Messages'))
-    contextAction(draftButton, 'Minimize')
+    contextAction(draftButton, 'Hide')
     assert(not findConversation('No Messages') and not isRemembered('No Messages') and not whisperRow(picker, 'No Messages'),
-        'minimizing an empty whisper removes its stack row, saved layout, and Shared entry')
+        'hiding an empty whisper removes its stack row, saved layout, and Shared entry')
     assert(not draftButton:IsVisible() and not draftComposer:HasFocus() and draftComposer:GetText() == '')
     assert(draftTimer.cancelled and not confirmation, 'automatic deletion cancels the timer without asking for confirmation')
     for _, f in ipairs(frames) do
-        assert(f.kind ~= 'EditBox' or not f:HasFocus(), 'minimizing an empty whisper must not move its draft to Shared')
+        assert(f.kind ~= 'EditBox' or not f:HasFocus(), 'hiding an empty whisper must not move its draft to Shared')
     end
-    local closedContact, closedButton = findConversation('Contact 9')
+    local minimizedContact, minimizedButton = findConversation('Contact 9')
     click(whisperRow(picker, 'Contact 9'))
-    assert(closedContact:IsVisible() and not picker:IsVisible(), 'the picker also opens hidden histories still in the stack')
+    assert(minimizedContact:IsVisible() and not picker:IsVisible(), 'the picker also opens minimized windows still in the stack')
     ChatFrameUtil.SendTellWithMessage('Contact 9', 'a draft in an established chat')
-    contextAction(closedButton, 'Minimize')
+    contextAction(minimizedButton, 'Hide')
     local sharedDraft
     for _, f in ipairs(frames) do if f.kind == 'EditBox' and f:HasFocus() then sharedDraft = f; break end end
     assert(sharedDraft and sharedDraft:GetText() == 'a draft in an established chat',
-        'minimizing a whisper with history keeps its draft in Shared')
-    picker = openHiddenWhispers('Contact 9')
+        'hiding a whisper with history keeps its draft in Shared')
+    picker = openWhisperPicker('Contact 9')
     picker:fire('OnMouseWheel', -1)
     click(child(whisperRow(picker, 'Contact 9'), 'Button'))
     confirmation.callback(); confirmation = nil
-    assert(not sharedDraft:HasFocus() and sharedDraft:GetText() == '', 'deleting a minimized chat clears its Shared draft')
+    assert(not sharedDraft:HasFocus() and sharedDraft:GetText() == '', 'deleting a hidden chat clears its Shared draft')
 
     ChatFrameUtil.SendTellWithMessage('Timed Draft', 'still typing')
     local timedWindow, timedButton = findConversation('Timed Draft')
@@ -1976,17 +1997,17 @@ do
     emit('CHAT_MSG_WHISPER_INFORM', 'hello', 'Sent In Time')
     advance(1)
     assert(sentButton:IsVisible() and isRemembered('Sent In Time'), 'a sent message cancels empty-chat expiry even without scrollback')
-    contextAction(sentButton, 'Minimize')
-    assert(findConversation('Sent In Time') and isRemembered('Sent In Time'), 'minimizing a chat with a message must keep it')
+    contextAction(sentButton, 'Hide')
+    assert(findConversation('Sent In Time') and isRemembered('Sent In Time'), 'hiding a chat with a message must keep it')
 
     ChatFrameUtil.SendTellWithMessage('Across Reload', '')
     advance(100)
-    roster[#roster + 1] = { key = 'player:old draft', title = 'Old Draft', layout = { state = 'minimized' } }
+    roster[#roster + 1] = { key = 'player:old draft', title = 'Old Draft', layout = { state = 'minimized' } } -- Legacy state.
     timers = {}
     initialize(db)
     findControls()
     advance(79)
-    assert(not findConversation('Old Draft') and not isRemembered('Old Draft'), 'clean up previously minimized empty chats on restore')
+    assert(not findConversation('Old Draft') and not isRemembered('Old Draft'), 'clean up previously hidden empty chats on restore')
     assert(findConversation('Across Reload') and isRemembered('Across Reload'))
     advance(1)
     assert(not findConversation('Across Reload') and not isRemembered('Across Reload'), 'reload must not extend the three-minute deadline')
@@ -2003,7 +2024,7 @@ end
 -- The optional collective Whispers chat keeps its original history and reply behavior.
 do
     inParty, inGuild = true, true
-    local whisperDB = { global = { separateWhispers = false }, systemSettings = { hiddenMessageMode = 'none' } }
+    local whisperDB = { global = { separateWhispers = false }, systemSettings = { newMessageMode = 'none' } }
     initialize(whisperDB)
     local whispers, systemChat, composer, localComposer, guildComposer, partyComposer, sharedComposer, openChat, sharedToast
     for _, f in ipairs(frames) do
@@ -2019,7 +2040,7 @@ do
         if f.scripts.OnUpdate and f.parent ~= UIParent then sharedToast = f end
     end
     assert(whispers and not whispers:IsVisible() and chatButton(whispers):IsVisible() and whisperDB.whisperChat.state == 'docked')
-    assert(whisperDB.whisperSettings.hiddenMessageMode == 'notification')
+    assert(whisperDB.whisperSettings.newMessageMode == 'notification')
     composer = child(whispers.parent, 'EditBox')
     local history, systemHistory = child(whispers, 'ScrollingMessageFrame'), child(systemChat, 'ScrollingMessageFrame')
     local function emit(event, text, sender, accountID)
@@ -2196,20 +2217,20 @@ do
     assert(slash == '/w New-Realm hello' and not composer:IsShown(), 'new conversations use the stock slash parser')
     ChatFrameUtil = oldUtil
 
-    contextAction(chatButton(whispers), 'Minimize'); tick()
+    contextAction(chatButton(whispers), 'Hide'); tick()
     emit('CHAT_MSG_WHISPER', 'shared whisper', 'Friend-Realm'); tick()
-    assert(whisperDB.whisperChat.state == 'minimized' and sharedToast:IsVisible())
+    assert(whisperDB.whisperChat.state == 'hidden' and sharedToast:IsVisible())
     assert(sharedToast.parts[1]:GetText() == '[Friend-Realm] shared whisper' and sharedToast.parts[2]:GetText() == 'Whispers')
     openChat:fire('OnClick', 'RightButton')
     partyComposer:SetText('/w'); partyComposer:fire('OnEnterPressed')
     assert(sharedComposer:HasFocus() and sharedComposer:GetText() == '' and not composer:IsVisible(),
-        '/w routes to Shared when Whispers is minimized')
+        '/w routes to Shared when Whispers is hidden')
     sharedComposer:SetText('shared reply'); sharedComposer:fire('OnEnterPressed')
     assert(sent[#sent][1] == 'shared reply' and sent[#sent][4] == 'Friend-Realm')
     openChat:fire('OnClick', 'RightButton')
     partyComposer:SetText('/r'); partyComposer:fire('OnTabPressed')
     assert(sharedComposer:HasFocus() and sharedComposer:GetText() == playerReply and not composer:IsVisible(),
-        '/r opens the named reply in Shared when Whispers is minimized')
+        '/r opens the named reply in Shared when Whispers is hidden')
     sharedComposer:fire('OnEscapePressed')
     pickChat('Whispers')
     assert(whispers:IsVisible() and whisperDB.whisperChat.state == 'docked' and not sharedToast:IsVisible())
@@ -2248,11 +2269,11 @@ do
     composer:Insert('Can I join?'); composer:fire('OnEnterPressed')
     assert(slash == prefix .. 'Can I join?' and not composer:IsShown(), 'the addressed whisper should reach Blizzard on Enter')
 
-    contextAction(chatButton(whispers), 'Minimize'); tick()
+    contextAction(chatButton(whispers), 'Hide'); tick()
     ChatFrameUtil.SendTellWithMessage('Other-Realm', 'Hello')
     assert(sharedComposer:HasFocus() and sharedComposer:GetText() == SLASH_WHISPER1 .. ' Other-Realm Hello'
         and sharedComposer:GetCursorPosition() == #sharedComposer:GetText() and not composer:IsVisible(),
-        'a prefilled UI whisper should use Shared when Whispers is minimized')
+        'a prefilled UI whisper should use Shared when Whispers is hidden')
     sharedComposer:fire('OnEscapePressed')
 
     local restricted = 'restricted'
@@ -2267,7 +2288,7 @@ do
     ChatFrameUtil, SLASH_WHISPER1, issecretvalue = oldUtil, oldWhisperCommand, oldSecret
 end
 
--- Chat-opening shortcuts fall back by membership rather than opening a minimized whisper.
+-- Chat-opening shortcuts fall back by membership rather than opening a hidden whisper.
 do
     local wasInParty, wasInGuild, oldTimer = inParty, inGuild, C_Timer
     C_Timer = { NewTimer = function() return { Cancel = function() end } end }
@@ -2312,9 +2333,9 @@ do
                 whisperInput:fire('OnEscapePressed')
 
                 local whisperButton = chatButton(child(whisperInput.parent, 'Frame'))
-                contextAction(whisperButton, 'Minimize')
+                contextAction(whisperButton, 'Hide')
                 assert(not whisperButton:IsShown())
-                checkFallback('the previous whisper is minimized')
+                checkFallback('the previous whisper is hidden')
                 for _, f in ipairs(frames) do
                     assert(f.kind ~= 'EditBox' or not f:HasFocus(), 'the shortcut must not focus a whisper in Shared')
                 end
@@ -2328,7 +2349,7 @@ end
 do
     local oldUtil, wasInParty, wasInGuild = ChatFrameUtil, inParty, inGuild
     inParty, inGuild = false, false
-    for _, state in ipairs({ 'docked', 'floating', 'minimized' }) do
+    for _, state in ipairs({ 'docked', 'floating', 'hidden' }) do
         initialize({ localChat = { state = state } })
         local openChat
         for _, f in ipairs(frames) do
@@ -2536,7 +2557,7 @@ do
     sharedMenu = findSharedMenu()
     assert(not social:IsVisible() and not sharedMenu:IsVisible())
     setHidden(true)
-    assert(social:IsVisible() and not sharedMenu:IsVisible(), 'Social must work without any minimized chats')
+    assert(social:IsVisible() and not sharedMenu:IsVisible(), 'Social must work without any hidden chats')
     assert(social.points.CENTER[3] == 216 and social.points.CENTER[4] == -166,
         'the saved position must survive reload and changes to the stack position')
     social:fire('OnClick', 'LeftButton'); assert(socialClicks == 3 and socialOpen)
@@ -2638,7 +2659,7 @@ do
         local button = checkbox(title, label)
         button:SetChecked(value); button:fire('OnClick')
     end
-    local function restore(title)
+    local function showFromShared(title)
         for _, f in ipairs(frames) do
             if f.kind == 'DropdownButton' and f.parent.parts[1]:GetText() == 'Shared' then
                 f:SetMenuOpen(true)
@@ -2677,8 +2698,8 @@ do
         assert(not window:IsVisible() and chatButton(window):IsVisible())
         click(chatButton(window))
     end
-    assert(config.encounterChat.state == 'minimized' and config.battlegroundChat.state == 'minimized'
-        and config.progressionChat.state == 'minimized')
+    assert(config.encounterChat.state == 'hidden' and config.battlegroundChat.state == 'hidden'
+        and config.progressionChat.state == 'hidden')
     emit('CHAT_MSG_RAID_LEADER', 'move now', 'Lead')
     emit('CHAT_MSG_RAID_WARNING', 'warning', 'Lead')
     emit('CHAT_MSG_INSTANCE_CHAT_LEADER', 'ready?', 'Guide')
@@ -2700,10 +2721,10 @@ do
     assert(includes(localHistory, 'NPC party line') and includes(localHistory, 'NPC private line') and #partyHistory.messages == 0)
     toggle('Local', 'Show NPC speech', false)
     toggle('Local', 'Show built-in text emotes', false)
-    emit('CHAT_MSG_MONSTER_SAY', 'hidden speech', 'NPC')
+    emit('CHAT_MSG_MONSTER_SAY', 'filtered speech', 'NPC')
     emit('CHAT_MSG_TEXT_EMOTE', 'Someone waves.', 'Someone')
     emit('CHAT_MSG_EMOTE', 'greets the group.', 'Someone')
-    assert(not includes(localHistory, 'hidden speech') and not includes(localHistory, 'waves.') and includes(localHistory, 'greets the group.'))
+    assert(not includes(localHistory, 'filtered speech') and not includes(localHistory, 'waves.') and includes(localHistory, 'greets the group.'))
 
     local _, guildHistory = chat('Guild')
     assert(#guildHistory.messages == 1 and includes(guildHistory, 'Welcome'))
@@ -2775,7 +2796,7 @@ do
     emit('CHAT_MSG_RAID_BOSS_WHISPER', 'move alone', 'Boss')
     emit('CHAT_MSG_BG_SYSTEM_HORDE', 'flag taken')
     emit('CHAT_MSG_COMBAT_XP_GAIN', '10 XP')
-    restore('Encounter'); restore('Battleground Updates'); restore('Progression')
+    showFromShared('Encounter'); showFromShared('Battleground Updates'); showFromShared('Progression')
     assert(includes(encounterHistory, '[Personal] Boss: move alone') and includes(bgHistory, 'flag taken'))
     assert(includes(progressionHistory, '10 XP'))
     toggle('Progression', 'Show experience gains', false)
@@ -2786,7 +2807,7 @@ do
     assert(not voice:IsVisible() and #voiceHistory.messages == 0)
     toggle('Transcription', 'Show voice transcripts (requires speech-to-text)', true)
     emit('CHAT_MSG_VOICE_TEXT', 'transcript', 'Voice')
-    restore('Transcription'); assert(includes(voiceHistory, 'transcript') and not config.scrollback.transcriptionSettings)
+    showFromShared('Transcription'); assert(includes(voiceHistory, 'transcript') and not config.scrollback.transcriptionSettings)
     speech = false; emit('CVAR_UPDATE'); assert(not voice:IsVisible() and #voiceHistory.messages == 0)
 
     emit('CHAT_MSG_WHISPER', 'Hello', 'Known-Realm')
@@ -2880,7 +2901,7 @@ do
     assert(includes(pinHistory, 'Another joined'))
     emit('CHAT_MSG_CHANNEL_LIST', 'unrequested roster', '', nil, '4. Raid Friends', nil,nil,0,4,'Raid Friends')
     assert(not includes(pinHistory, 'unrequested roster'))
-    restore('Raid Friends')
+    showFromShared('Raid Friends')
     contextAction(pinButton, 'List members'); assert(requested == 4)
     emit('CHAT_MSG_CHANNEL_LIST', 'requested roster', '', nil, '4. Raid Friends', nil,nil,0,4,'Raid Friends')
     assert(includes(pinHistory, 'requested roster'))
@@ -2915,7 +2936,7 @@ do
     emit('CHAT_MSG_CHANNEL', 'local toast', 'Friend', nil, '8. TradeLocal', nil, nil, 77, 8, 'TradeLocal')
     assert(tradeToast:IsShown() and tradeToast.parts[2]:GetText() == 'Trade'
         and tradeToast.parts[1]:GetText():find('local toast', 1, true), 'TradeLocal should notify through the Trade window')
-    restore('Trade')
+    showFromShared('Trade')
     local _, restoredTrade = chat('Trade')
     assert(includes(restoredTrade, 'trade goods') and includes(restoredTrade, 'local goods') and not includes(restoredTrade, 'service offer'))
     toggle('Trade', 'Show Services', true)
@@ -2942,10 +2963,10 @@ do
         assert(includes(defenseHistory, 'local warning') and not includes(defenseHistory, 'other feed')
             and not includes(defenseHistory, 'world warning'))
         toggle('Defense', 'Show LocalDefense', false)
-        defenseLine('hidden warning', 22, defenseSlot, 'Localized Defense')
+        defenseLine('filtered warning', 22, defenseSlot, 'Localized Defense')
         assert(not includes(defenseHistory, 'local warning'))
         toggle('Defense', 'Show LocalDefense', true)
-        assert(includes(defenseHistory, 'local warning') and not includes(defenseHistory, 'hidden warning'))
+        assert(includes(defenseHistory, 'local warning') and not includes(defenseHistory, 'filtered warning'))
 
         local pinDropdown = child(settingsPanel('Pinned channels'), 'DropdownButton')
         pinDropdown:SetMenuOpen(true)
@@ -2954,7 +2975,7 @@ do
         assert(labels:find('Pin WorldDefense', 1, true), 'WorldDefense is still handled like any other optional joined channel')
         pinDropdown:CloseMenu()
 
-        restore('Defense')
+        showFromShared('Defense')
         defenseSlot = 17
         joined[defenseIndex] = defenseSlot
         emit('CHANNEL_UI_UPDATE')
@@ -2974,7 +2995,7 @@ do
         assert(sent[#sent][2] == 'CHANNEL' and sent[#sent][4] == defenseSlot)
         for index = defenseIndex, defenseIndex + 5 do joined[index] = nil end
         emit('CHANNEL_UI_UPDATE')
-        assert(not defense:IsVisible() and not defenseButton:IsVisible(), 'Defense should hide after leaving LocalDefense')
+        assert(not defense:IsVisible() and not defenseButton:IsVisible(), 'Defense is unavailable after leaving LocalDefense')
     end
 
     local systemFilterList = child(settingsPanel('System Messages'), 'ScrollFrame')
@@ -2982,7 +3003,7 @@ do
     assert(systemFilterList.scrollChild:GetWidth() == 420 and systemFilterList.scrollChild:GetHeight() > 210,
         'oversized filter lists need a scroll child sized to the available width')
 
-    -- Each direct feed must independently stop new lines and hide/restore its existing history.
+    -- Each direct feed must independently stop new lines and filter or restore its existing history.
     homeRaid, instanceGroup, inBG = true, true, true
     emit('GROUP_ROSTER_UPDATE'); emit('ZONE_CHANGED_NEW_AREA')
     local function checkFeed(title, label, event, ...)
@@ -2993,7 +3014,7 @@ do
         assert(includes(history, line), title .. ' did not route ' .. event)
         toggle(title, label, false)
         emit(event, blocked, ...)
-        assert(not includes(history, line), label .. ' did not hide history')
+        assert(not includes(history, line), label .. ' did not filter existing history')
         toggle(title, label, true)
         assert(includes(history, line) and not includes(history, blocked), label .. ' did not independently filter new lines')
     end
@@ -3042,15 +3063,15 @@ do
 
     local characterLabel = 'Show incoming character whispers'
     toggle('Whispers', characterLabel, false)
-    emit('CHAT_MSG_WHISPER', 'hidden incoming', 'Filtered-Realm')
+    emit('CHAT_MSG_WHISPER', 'filtered incoming', 'Filtered-Realm')
     assert(not chat('Filtered-Realm'), 'a disabled whisper must not open a conversation')
     emit('CHAT_MSG_WHISPER_INFORM', 'shown outgoing', 'Filtered-Realm')
     local _, filteredHistory = chat('Filtered-Realm')
     assert(includes(filteredHistory, 'shown outgoing'))
     toggle('Whispers', 'Show away replies', false)
-    emit('CHAT_MSG_AFK', 'hidden away', 'Filtered-Realm')
+    emit('CHAT_MSG_AFK', 'filtered away', 'Filtered-Realm')
     emit('CHAT_MSG_DND', 'shown busy', 'Filtered-Realm')
-    assert(not includes(filteredHistory, 'hidden away') and includes(filteredHistory, 'shown busy'))
+    assert(not includes(filteredHistory, 'filtered away') and includes(filteredHistory, 'shown busy'))
     toggle('Whispers', 'Show outgoing character whispers', false)
     assert(not includes(filteredHistory, 'shown outgoing') and includes(filteredHistory, 'shown busy'))
 
@@ -3073,4 +3094,4 @@ do
     LE_PARTY_CATEGORY_INSTANCE = nil
 end
 
-print('PASS: chat and scrollback behavior, per-type filters, quiet notices, minimized feeds, and channel pins')
+print('PASS: chat and scrollback behavior, per-type filters, quiet notices, hidden feeds, and channel pins')

@@ -7,7 +7,7 @@
 Settings.lua
 ChatInput.lua
 ChatStack.lua
-MinimizedChat.lua
+HiddenChat.lua
 StockChat.lua
 ChannelPins.lua
 LocalChat.lua

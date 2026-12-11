@@ -9,7 +9,7 @@ local CHAT_BACKGROUND_ALPHA = 0.20
 local WHISPER_ROWS, WHISPER_ROW_HEIGHT = 8, 27
 
 local function createWhisperPicker(chats, formatDate)
-    local frame = CreateFrame("Frame", "StackChatHiddenWhispers", UIParent, "BasicFrameTemplate")
+    local frame = CreateFrame("Frame", "StackChatWhisperPicker", UIParent, "BasicFrameTemplate")
     frame:SetSize(442, 82 + WHISPER_ROWS * WHISPER_ROW_HEIGHT)
     frame:SetPoint("CENTER")
     frame:SetFrameStrata("DIALOG")
@@ -17,7 +17,7 @@ local function createWhisperPicker(chats, formatDate)
     frame:EnableMouse(true)
     frame:EnableMouseWheel(true)
     frame:Hide()
-    if UISpecialFrames then table.insert(UISpecialFrames, "StackChatHiddenWhispers") end
+    if UISpecialFrames then table.insert(UISpecialFrames, "StackChatWhisperPicker") end
 
     local function label(owner, text, point, x, y, font)
         local field = owner:CreateFontString(nil, "ARTWORK", font or "GameFontNormalSmall")
@@ -28,7 +28,7 @@ local function createWhisperPicker(chats, formatDate)
     label(frame, "Whispers", "TOP", 0, -5, "GameFontNormal")
     label(frame, "Contact", "TOPLEFT", 18, -32)
     label(frame, "Last message", "TOPLEFT", 236, -32)
-    local empty = label(frame, "No hidden whispers", "CENTER", 0, 0, "GameFontHighlight")
+    local empty = label(frame, "No minimized or hidden whispers", "CENTER", 0, 0, "GameFontHighlight")
     local pageLabel = label(frame, "", "BOTTOM", 0, 14)
 
     local function pagingButton(text, point, x)
@@ -55,7 +55,7 @@ local function createWhisperPicker(chats, formatDate)
         rows[i] = item
         row:SetScript("OnClick", function()
             frame:Hide()
-            item.chat.openWhisper()
+            item.chat.showWhisper()
         end)
         local delete = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
         delete:SetPoint("RIGHT", row, "RIGHT", -5, 0)
@@ -101,7 +101,7 @@ local function createWhisperPicker(chats, formatDate)
     local function refresh()
         entries = {}
         for _, chat in ipairs(chats) do
-            if chat.isWhisperHidden and chat.isWhisperHidden() then entries[#entries + 1] = chat end
+            if chat.isInWhisperPicker and chat.isInWhisperPicker() then entries[#entries + 1] = chat end
         end
         table.sort(entries, function(a, b)
             local ad, bd = a.whisperLayout.lastMessageDate or 0, b.whisperLayout.lastMessageDate or 0
@@ -115,7 +115,7 @@ local function createWhisperPicker(chats, formatDate)
     return frame, refresh
 end
 
-function addon.CreateMinimizedChat(stack, global, padding, formatDate)
+function addon.CreateHiddenChat(stack, global, padding, formatDate)
     local host = CreateFrame("Frame", nil, UIParent)
     local toast = CreateFrame("Frame", nil, host)
     toast:SetAllPoints()
@@ -184,7 +184,7 @@ function addon.CreateMinimizedChat(stack, global, padding, formatDate)
         if closeMenu and dropdown:IsMenuOpen() then dropdown:CloseMenu() end
         local show = false
         for _, chat in ipairs(chats) do
-            if chat.isMinimized() or (chat.isWhisperHidden and chat.isWhisperHidden()) then show = true; break end
+            if chat.isHidden() or (chat.isInWhisperPicker and chat.isInWhisperPicker()) then show = true; break end
         end
         if header:IsShown() ~= show then
             header:SetShown(show)
@@ -197,25 +197,25 @@ function addon.CreateMinimizedChat(stack, global, padding, formatDate)
         shared.updateHeader()
     end
     dropdown:SetupMenu(function(_, description)
-        description:CreateTitle("Open")
-        local hasWhispers, hasMinimized
+        description:CreateTitle("Show")
+        local hasWhispers, hasHidden
         for _, chat in ipairs(chats) do
-            if chat.isWhisperHidden then
-                hasWhispers = hasWhispers or chat.isWhisperHidden()
-            elseif chat.isMinimized() then
-                description:CreateButton(chat.title, chat.restore)
-                hasMinimized = true
+            if chat.isInWhisperPicker then
+                hasWhispers = hasWhispers or chat.isInWhisperPicker()
+            elseif chat.isHidden() then
+                description:CreateButton(chat.title, chat.show)
+                hasHidden = true
             end
         end
         if hasWhispers then description:CreateButton("Whispers", showWhispers) end
-        if not hasMinimized then return end
+        if not hasHidden then return end
 
         description:CreateDivider()
         description:CreateTitle("Notify")
         for _, chat in ipairs(chats) do
-            if not chat.isWhisperHidden and chat.isMinimized() then
+            if not chat.isInWhisperPicker and chat.isHidden() then
                 local label = chat.title
-                if chat.getHiddenMessageMode() ~= "notification" then
+                if chat.getNewMessageMode() ~= "notification" then
                     label = "|cff808080" .. label .. "|r"
                 end
                 description:CreateButton(label, chat.toggleNotification)
@@ -395,7 +395,7 @@ function addon.CreateMinimizedChat(stack, global, padding, formatDate)
             end,
         })
     end
-    addSharedRow("minimizedTools", host, function()
+    addSharedRow("sharedTools", host, function()
         -- The Shared header is group 0. Match the usual window-to-button order.
         return global.buttonCorner:sub(1, 5) == "BELOW" and -1 or 0.5
     end, function()
@@ -406,13 +406,13 @@ function addon.CreateMinimizedChat(stack, global, padding, formatDate)
         if issecretvalue and issecretvalue(height) then height = lineHeight * 3 end
         return math.max(minimum, math.min(stack:GetMaxHeight(), math.ceil(height) + toastChrome))
     end)
-    addSharedRow("minimizedInput", inputHost, function() return 1 end, function()
+    addSharedRow("sharedInput", inputHost, function() return 1 end, function()
         return shared.input and shared.input:IsShown() and shared.input:GetHeight() + INPUT_GAP + 2 or 0
     end)
-    addSharedRow("minimizedHeader", header, function() return 0 end, function()
+    addSharedRow("sharedHeader", header, function() return 0 end, function()
         return header:IsShown() and math.max(dropdown:GetHeight(), title:GetStringHeight() + 4) or 0
     end, nil, function(previous)
-        if previous.key == "minimizedTools" then return TOAST_HEADER_GAP end
+        if previous.key == "sharedTools" then return TOAST_HEADER_GAP end
     end)
     function shared.getHeaderPosition()
         local top = header:GetTop()

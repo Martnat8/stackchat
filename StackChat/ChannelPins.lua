@@ -158,7 +158,7 @@ function addon.CreateChannelPins(saved, addChannel, windows, generalID, playerKe
         local event = record.community and "CHAT_MSG_COMMUNITIES_CHANNEL" or "CHAT_MSG_CHANNEL"
         local dbKey = "pinnedChat/" .. key
         pins[key] = addChannel({ key = dbKey, settingsKey = dbKey .. "/settings", title = record.title, sendType = "CHANNEL",
-            sessionOnly = true, clearOnLeave = true, defaultMinimized = true, events = { [event] = "CHANNEL" },
+            sessionOnly = true, clearOnLeave = true, defaultHidden = true, events = { [event] = "CHANNEL" },
             filters = addon.WithChannelNoticeFilters({ { "channel", "Show channel messages", true, "CHANNEL" } },
                 record.community and "community" or nil),
             isAvailable = function() return not not target() end, membershipEvents = { "CHANNEL_UI_UPDATE" },
