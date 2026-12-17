@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Route Auction House notices to **System Messages** under **Show system messages**.
+- Press Tab to move between available chat boxes. Tab skips chats in Shared.
 
 ## [0.1.0b8] - 2026-12-09
 
