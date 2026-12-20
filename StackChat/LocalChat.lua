@@ -137,8 +137,7 @@ local function sendWhisper(text, target, battleNet)
     if not target then
         return false, "StackChat: No whisper recipient. Use /w Name message or /r message."
     elseif battleNet then
-        if not BNSendWhisper then return false end
-        return BNSendWhisper(target, text)
+        return addon.SendBattleNetWhisper(target, text)
     end
     return C_ChatInfo.SendChatMessage(text, "WHISPER", nil, target)
 end
@@ -868,15 +867,6 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
     attachedButton:SetScript("OnMouseUp", function(self, button)
         if button == "LeftButton" then stopOwnedDrag(self) end
     end)
-    local function scrollMessages(_, delta)
-        if delta > 0 then
-            messages:ScrollUp()
-        elseif delta < 0 then
-            messages:ScrollDown()
-        end
-    end
-    window:SetScript("OnMouseWheel", scrollMessages)
-    messages:SetScript("OnMouseWheel", scrollMessages)
     grip:SetScript("OnMouseDown", function(self, button)
         if button ~= "LeftButton" then return end
         if state == "floating" then startFloatingDrag(self, true)
@@ -1206,13 +1196,29 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
 
     local function setWindowMinimized(minimized)
         manuallyOpen = not minimized
-        if open then
+        if manuallyOpen then
             if unread then messages:ScrollToBottom() end
             unread = false
         end
         stopEffects()
         if channel.transient then shared.updateHeader(true) end
     end
+
+    local function scrollMessages(_, delta)
+        if delta == 0 then return end
+        -- Switch to open history before scrolling so a preview can't expire or jump to new messages.
+        if previewFrame then setWindowMinimized(false) end
+        if delta > 0 then
+            messages:ScrollUp()
+        else
+            messages:ScrollDown()
+        end
+    end
+    window:SetScript("OnMouseWheel", scrollMessages)
+    messages:SetScript("OnMouseWheel", scrollMessages)
+    toast:EnableMouseWheel(true)
+    toast:SetScript("OnMouseWheel", scrollMessages)
+
     if channel.transient then
         stackRow.showWhisper = function()
             if state == "hidden" then stackRow.show() else setWindowMinimized(false) end
@@ -1810,7 +1816,7 @@ local function createWhisperRouter(stack, shared, global, category, chatControls
             local contact = key and byKey[key]
             return contact and contact.controls
         end,
-        tell = function(name) return getConversation(name, false, name).destination end,
+        tell = function(name, accountID) return getConversation(accountID or name, accountID ~= nil, name).destination end,
     }
 end
 

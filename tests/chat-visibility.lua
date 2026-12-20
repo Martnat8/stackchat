@@ -896,6 +896,50 @@ do
     assert(#history.messages == 3 and #systemHistory.messages == 1)
 end
 
+-- Scrolling a Loot preview should open history and keep it open while reading older messages.
+do
+    for _, placement in ipairs({'docked', 'floating'}) do
+        for _, mode in ipairs({'window', 'notification'}) do
+            initialize({ lootChat = { state = placement }, lootSettings = { newMessageMode = mode, windowSeconds = 2 } })
+            local loot, notification
+            for _, f in ipairs(frames) do if f.events.CHAT_MSG_LOOT then loot = f end end
+            for _, f in ipairs(frames) do
+                if f.parent == loot.parent and f.hyperlinks then notification = f end
+            end
+            local button, history = child(loot.parent, 'Button'), child(loot, 'ScrollingMessageFrame')
+            function history:ScrollUp() self:SetScrollOffset(math.min(#self.messages - 1, self:GetScrollOffset() + 1)) end
+            function history:ScrollDown() self:SetScrollOffset(math.max(0, self:GetScrollOffset() - 1)) end
+            function history:ScrollToBottom() self:SetScrollOffset(0) end
+            local addMessage = history.AddMessage
+            function history:AddMessage(...)
+                addMessage(self, ...)
+                if self:GetScrollOffset() > 0 then self:ScrollUp() end -- Forever keeps the older line in view.
+            end
+            for i = 1, 20 do loot:fire('OnEvent', 'CHAT_MSG_LOOT', 'Loot ' .. i) end
+            local preview = mode == 'notification' and notification or history
+            assert(preview:IsVisible() and preview.mouseWheel == true, 'visible Loot previews must accept the mouse wheel')
+            preview:fire('OnMouseWheel', 1)
+            assert(history:IsVisible() and not notification:IsVisible() and history:GetScrollOffset() == 1,
+                'scrolling up on a Loot preview should open and scroll the history')
+            loot:fire('OnEvent', 'CHAT_MSG_MONEY', 'You loot 3 Silver')
+            button:fire('OnUpdate', 3)
+            assert(history:IsVisible() and history:GetScrollOffset() == 2,
+                'new loot and the old preview timeout must not interrupt reading scrollback')
+            history:fire('OnMouseWheel', -1)
+            loot:fire('OnMouseWheel', -1)
+            assert(history:GetScrollOffset() == 0, 'scroll down over text or window padding to return to the latest loot')
+            loot:fire('OnMouseWheel', 1)
+            click(button)
+            assert(not history:IsVisible(), 'a window opened by scrolling can still be minimized')
+            loot:fire('OnEvent', 'CHAT_MSG_CURRENCY', 'New currency')
+            if mode == 'notification' then
+                click(button)
+                assert(history:IsVisible() and history:GetScrollOffset() == 0, 'reopening with unread loot should start at the bottom')
+            end
+        end
+    end
+end
+
 do
     local timeoutDB = { global = { windowSeconds = 29 },
         settings = { hiddenMessageMode = 'window', overrideWindowSeconds = false, windowSeconds = 60 },
@@ -2263,19 +2307,49 @@ do
     UIErrorsFrame, BNSendWhisper, issecretvalue = oldErrors, oldBNSend, oldSecret
 end
 
--- Blizzard's Group Finder calls SendTell, which delegates to SendTellWithMessage.
+-- Group Finder and the Friends menu should open StackChat’s composer, not the parked stock box.
 do
     local oldUtil, oldWhisperCommand, oldSecret = ChatFrameUtil, SLASH_WHISPER1, issecretvalue
+    local oldBattleNet, oldResolveAccount = C_BattleNet, BNet_GetBNetIDAccount
+    local oldGameProject, oldFriendIndex = WOW_PROJECT_ID, BNGetFriendIndex
+    WOW_PROJECT_ID = 16001
+    local function game(character, realm, overrides)
+        local info = { clientProgram = 'WoW', isOnline = true, isInCurrentRegion = true, wowProjectID = WOW_PROJECT_ID,
+            characterName = character, realmName = realm }
+        for key, value in pairs(overrides or {}) do info[key] = value end
+        return info
+    end
+    local primary, secondary = game('Main', 'New Realm'), {}
+    BNGetFriendIndex = function(id) if id == 43 then return 3 end end
     local stockInput = widget('EditBox', nil, UIParent)
-    local slash, nativeCall
+    local slash, nativeCall, nativeBattleNet, battleNetSend
     function stockInput:GetScript(event) return self.scripts[event] end
     stockInput:SetScript('OnEnterPressed', function(self) slash = self:GetText() end)
     SLASH_WHISPER1 = '/flüstern'
-    ChatFrameUtil = {
-        ChooseBoxForSend = function() return stockInput end,
-        SendTellWithMessage = function(...) nativeCall = {...}; return 'native' end,
-        SendTell = function(name, chatFrame) return ChatFrameUtil.SendTellWithMessage(name, '', chatFrame) end,
+    BNet_GetBNetIDAccount = function(name)
+        if name == 'In Game Friend' then return 41 end
+        if name == 'Desktop Friend' then return 42 end
+        if name == 'Playing Friend' then return 43 end
+    end
+    C_BattleNet = {
+        GetDefaultTitleWhisperTarget = function(id) if id == 41 then return 'Character-Realm' end end,
+        GetAccountInfoByID = function(id)
+            if id == 42 then return { battleTag = 'Desktop#1234', gameAccountInfo = { clientProgram = 'App' } } end
+            if id == 43 then return { battleTag = 'Regular#1234', gameAccountInfo = primary } end
+        end,
+        GetFriendNumGameAccounts = function(index) assert(index == 3); return #secondary end,
+        GetFriendGameAccountInfo = function(index, slot) assert(index == 3); return secondary[slot] end,
+        SendWhisper = function(id, text) battleNetSend = {id, text}; return true end,
     }
+    local function setupChatFrameUtil()
+        ChatFrameUtil = {
+            ChooseBoxForSend = function() return stockInput end,
+            SendTellWithMessage = function(...) nativeCall = {...}; return 'native' end,
+            SendTell = function(name, chatFrame) return ChatFrameUtil.SendTellWithMessage(name, '', chatFrame) end,
+            SendBNetTell = function(name) nativeBattleNet = name; return 'native Battle.net' end,
+        }
+    end
+    setupChatFrameUtil()
     local db = { global = { hideStockChat = true, separateWhispers = false } }
     initialize(db)
     local whispers, composer, sharedComposer, localComposer
@@ -2295,7 +2369,74 @@ do
     composer:Insert('Can I join?'); composer:fire('OnEnterPressed')
     assert(slash == prefix .. 'Can I join?' and not composer:IsShown(), 'the addressed whisper should reach Blizzard on Enter')
 
+    -- The Friends menu calls SendBNetTell even when Blizzard can resolve a character.
+    slash = nil
+    ChatFrameUtil.SendBNetTell('In Game Friend')
+    local characterPrefix = SLASH_WHISPER1 .. ' Character-Realm '
+    assert(composer:HasFocus() and composer:GetText() == characterPrefix and not nativeBattleNet and not slash,
+        'the Friends menu should start a character whisper when Blizzard provides a target')
+    composer:Insert('Hi on WoW'); composer:fire('OnEnterPressed')
+    assert(slash == characterPrefix .. 'Hi on WoW')
+
+    local function checkPlayingFriend(target)
+        ChatFrameUtil.SendBNetTell('Playing Friend')
+        assert(composer:HasFocus() and composer:GetText() == SLASH_WHISPER1 .. ' ' .. target .. ' ',
+            'the Friends menu should open a draft to ' .. target)
+        composer:fire('OnEscapePressed')
+    end
+    checkPlayingFriend('Main-NewRealm')
+    primary = game('Alt', 'Old Realm')
+    checkPlayingFriend('Alt-OldRealm') -- Resolve the new character each time the menu action is used.
+    primary, secondary = { clientProgram = 'App' }, { game('Alt', 'Old Realm') }
+    checkPlayingFriend('Alt-OldRealm')
+    secondary[2] = game('Main', 'New Realm')
+    checkPlayingFriend('Playing Friend') -- Two unselected characters; do not guess which one to whisper.
+    secondary = {}
+    for _, incompatible in ipairs({ game('Offline', 'New Realm', { isOnline = false }),
+        game('Hidden', 'New Realm', { isAppearOffline = true }), game('Abroad', 'New Realm', { isInCurrentRegion = false }),
+        game('Retail', 'New Realm', { wowProjectID = 1 }), game(nil, 'New Realm'), game('NoRealm') }) do
+        primary = incompatible
+        checkPlayingFriend('Playing Friend')
+    end
+    primary = game('Alt', 'Old Realm')
+
+    slash = nil
+    ChatFrameUtil.SendBNetTell('Desktop Friend')
+    local accountPrefix = SLASH_WHISPER1 .. ' Desktop Friend '
+    assert(composer:HasFocus() and composer:GetText() == accountPrefix and not nativeBattleNet and not battleNetSend,
+        'the Friends menu should address the combined composer to the Battle.net account without sending')
+    composer:Insert('Hi on Battle.net')
     contextAction(chatButton(whispers), 'Hide'); tick()
+    assert(sharedComposer:HasFocus() and sharedComposer:GetText() == accountPrefix .. 'Hi on Battle.net')
+    sharedComposer:fire('OnEnterPressed')
+    assert(battleNetSend and battleNetSend[1] == 42 and battleNetSend[2] == 'Hi on Battle.net' and not slash,
+        'moving the draft to Shared must preserve the exact Battle.net recipient')
+
+    battleNetSend = nil
+    ChatFrameUtil.SendBNetTell('Desktop Friend')
+    assert(sharedComposer:HasFocus() and sharedComposer:GetText() == accountPrefix)
+    sharedComposer:fire('OnEnterPressed')
+    assert(not battleNetSend and not slash and not sharedComposer:IsShown(), 'an empty draft must not send')
+    ChatFrameUtil.SendBNetTell('Desktop Friend')
+    local changedAddress = SLASH_WHISPER1 .. ' Other-Realm A different recipient'
+    sharedComposer:SetText(changedAddress); sharedComposer:fire('OnEnterPressed')
+    assert(slash == changedAddress and not battleNetSend, 'editing the address must not send to the original Battle.net account')
+
+    local oldErrors, errorText = UIErrorsFrame
+    UIErrorsFrame = { AddMessage = function(_, text) errorText = text end }
+    ChatFrameUtil.SendBNetTell('Desktop Friend')
+    local sendCount = #sent
+    sharedComposer:SetText('No address'); sharedComposer:fire('OnEnterPressed')
+    assert(errorText and sharedComposer:HasFocus() and #sent == sendCount and not battleNetSend,
+        'removing the address must not fall through to the combined chat’s last recipient')
+    sharedComposer:SetText(accountPrefix .. 'Draft before reconnect')
+    local resolveAccount = BNet_GetBNetIDAccount
+    BNet_GetBNetIDAccount = function() return 99 end
+    sharedComposer:fire('OnEnterPressed')
+    assert(not battleNetSend and sharedComposer:HasFocus() and errorText:find('not available', 1, true),
+        'a changed account ID must not send to a potentially different recipient')
+    sharedComposer:fire('OnEscapePressed')
+    BNet_GetBNetIDAccount, UIErrorsFrame = resolveAccount, oldErrors
     ChatFrameUtil.SendTellWithMessage('Other-Realm', 'Hello')
     assert(sharedComposer:HasFocus() and sharedComposer:GetText() == SLASH_WHISPER1 .. ' Other-Realm Hello'
         and sharedComposer:GetCursorPosition() == #sharedComposer:GetText() and not composer:IsVisible(),
@@ -2306,11 +2447,39 @@ do
     issecretvalue = function(value) return value == restricted end
     assert(ChatFrameUtil.SendTell(restricted) == 'native' and nativeCall[1] == restricted and not sharedComposer:IsShown(),
         'restricted names should be left to Blizzard')
+    assert(ChatFrameUtil.SendBNetTell(restricted) == 'native Battle.net' and nativeBattleNet == restricted)
+    assert(ChatFrameUtil.SendBNetTell('Unknown Account') == 'native Battle.net' and nativeBattleNet == 'Unknown Account'
+        and not sharedComposer:IsShown(), 'unresolvable accounts should be left to Blizzard')
     db.global.hideStockChat = false
     local preferredFrame = {}
     assert(ChatFrameUtil.SendTell('Stock-Realm', preferredFrame) == 'native' and nativeCall[1] == 'Stock-Realm'
         and nativeCall[2] == '' and nativeCall[3] == preferredFrame and not sharedComposer:IsShown(),
         'showing stock chat should restore native UI whisper behavior')
+    assert(ChatFrameUtil.SendBNetTell('Desktop Friend') == 'native Battle.net' and nativeBattleNet == 'Desktop Friend',
+        'showing stock chat should also leave Battle.net whispers to Blizzard')
+
+    setupChatFrameUtil()
+    local oldTimer = C_Timer
+    C_Timer = { NewTimer = function() return { Cancel = function() end } end }
+    initialize({ global = { hideStockChat = true, separateWhispers = true } })
+    local function focusedComposer()
+        for _, frame in ipairs(frames) do if frame.kind == 'EditBox' and frame:HasFocus() then return frame end end
+    end
+    local count = #sent
+    nativeBattleNet, battleNetSend = nil, nil
+    ChatFrameUtil.SendBNetTell('Playing Friend')
+    composer = focusedComposer()
+    assert(composer and composer:GetText() == '' and #sent == count and not nativeBattleNet)
+    composer:Insert('Hi character'); composer:fire('OnEnterPressed')
+    assert(#sent == count + 1 and sent[#sent][2] == 'WHISPER' and sent[#sent][4] == 'Alt-OldRealm')
+    ChatFrameUtil.SendBNetTell('Desktop Friend')
+    local accountComposer = focusedComposer()
+    assert(accountComposer and accountComposer ~= composer and accountComposer:GetText() == ''
+        and not nativeBattleNet and not battleNetSend, 'the account should open its own conversation without sending')
+    accountComposer:Insert('Hi account'); accountComposer:fire('OnEnterPressed')
+    assert(battleNetSend and battleNetSend[1] == 42 and battleNetSend[2] == 'Hi account')
+    C_BattleNet, BNet_GetBNetIDAccount, C_Timer = oldBattleNet, oldResolveAccount, oldTimer
+    WOW_PROJECT_ID, BNGetFriendIndex = oldGameProject, oldFriendIndex
     ChatFrameUtil, SLASH_WHISPER1, issecretvalue = oldUtil, oldWhisperCommand, oldSecret
 end
 

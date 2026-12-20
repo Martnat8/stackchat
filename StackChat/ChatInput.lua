@@ -2,7 +2,7 @@ local _, addon = ...
 
 local MAX_VISIBLE_INPUT_BYTES, MAX_INPUT_BYTES = 255, 1280
 local destinations, commandRoutes, targets = {}, {}, {}
-local activeInput, lastDestination, pendingShortcutEcho
+local activeInput, lastDestination, pendingShortcutEcho, battleNetDraft
 
 local function wrapLinkInsertion(owner, key)
     local insertLink = owner[key]
@@ -125,10 +125,10 @@ local function closeInput(input)
     input:Hide()
     input:ClearFocus()
     input:SetText("")
-    if activeInput == input then activeInput = nil end
+    if activeInput == input then activeInput, battleNetDraft = nil, nil end
 end
 
-local function openInput(destination, text, cursor)
+local function openInput(destination, text, cursor, draft)
     local input = destination.getInput()
     if activeInput and activeInput ~= input then closeInput(activeInput) end
     pendingShortcutEcho = nil
@@ -138,7 +138,7 @@ local function openInput(destination, text, cursor)
     input:Show()
     input:SetFocus()
     if cursor ~= nil then input:SetCursorPosition(cursor) end
-    activeInput, lastDestination = input, destination
+    activeInput, lastDestination, battleNetDraft = input, destination, draft
 end
 
 local function showError(text)
@@ -196,6 +196,64 @@ local function trimTrailing(text)
     return (text:gsub("%s+$", ""))
 end
 
+local function resolveBattleNetAccount(name)
+    local id = BNet_GetBNetIDAccount and BNet_GetBNetIDAccount(name)
+    if not (issecretvalue and issecretvalue(id)) and type(id) == "number" and id > 0 and id < math.huge then
+        return id
+    end
+end
+
+local function currentWoWCharacter(game)
+    if (issecretvalue and issecretvalue(game)) or type(game) ~= "table" then return end
+    local online, appearOffline, inRegion, project = game.isOnline, game.isAppearOffline, game.isInCurrentRegion, game.wowProjectID
+    if issecretvalue and (issecretvalue(online) or issecretvalue(appearOffline) or issecretvalue(inRegion)
+        or issecretvalue(project)) then return end
+    if online ~= true or appearOffline or inRegion ~= true or not WOW_PROJECT_ID or project ~= WOW_PROJECT_ID then return end
+    local program, name, realm = game.clientProgram, game.characterName, game.realmName
+    if not publicString(program) or program ~= (BNET_CLIENT_WOW or "WoW") or not publicString(name)
+        or not publicString(realm) then return end
+    realm = realm:gsub("[%s%-]", "")
+    if realm ~= "" then return name .. "-" .. realm end
+end
+
+local function resolveBattleNetCharacter(accountID)
+    local battleNet = C_BattleNet
+    if not battleNet then return end
+    local titleTarget = battleNet.GetDefaultTitleWhisperTarget and battleNet.GetDefaultTitleWhisperTarget(accountID)
+    if (issecretvalue and issecretvalue(titleTarget)) or publicString(titleTarget) then return titleTarget end
+
+    local info = battleNet.GetAccountInfoByID and battleNet.GetAccountInfoByID(accountID)
+    if issecretvalue and issecretvalue(info) then return end
+    if type(info) == "table" then
+        local appearOffline = info.appearOffline
+        if (issecretvalue and issecretvalue(appearOffline)) or appearOffline then return end
+        local target = currentWoWCharacter(info.gameAccountInfo)
+        if target then return target end
+    end
+
+    -- The focused game account may be the Battle.net app while WoW is running in another session.
+    if not (BNGetFriendIndex and battleNet.GetFriendNumGameAccounts and battleNet.GetFriendGameAccountInfo) then return end
+    local index = BNGetFriendIndex(accountID)
+    if (issecretvalue and issecretvalue(index)) or type(index) ~= "number" or index < 1 then return end
+    local count = battleNet.GetFriendNumGameAccounts(index)
+    if (issecretvalue and issecretvalue(count)) or type(count) ~= "number" then return end
+    local target
+    for slot = 1, count do
+        local candidate = currentWoWCharacter(battleNet.GetFriendGameAccountInfo(index, slot))
+        if candidate then
+            if target and target ~= candidate then return end -- No single character to prefer.
+            target = candidate
+        end
+    end
+    return target
+end
+
+function addon.SendBattleNetWhisper(accountID, text)
+    local send = (C_BattleNet and C_BattleNet.SendWhisper) or BNSendWhisper
+    if not send then return false end
+    return send(accountID, text)
+end
+
 local function createInput(layoutFrame)
     local sendChatMessage = C_ChatInfo and C_ChatInfo.SendChatMessage
     if not sendChatMessage then return end
@@ -214,10 +272,10 @@ local function createInput(layoutFrame)
 
     input:SetScript("OnEscapePressed", closeInput)
     input:SetScript("OnEditFocusGained", function(self)
-        activeInput, lastDestination = self, targets[self]
+        activeInput, lastDestination, battleNetDraft = self, targets[self], nil
     end)
     input:SetScript("OnEditFocusLost", function(self)
-        if activeInput == self then activeInput, pendingShortcutEcho = nil, nil end
+        if activeInput == self then activeInput, pendingShortcutEcho, battleNetDraft = nil, nil, nil end
         self:Hide()
     end)
     input:SetScript("OnTextChanged", function(self, userInput)
@@ -249,10 +307,14 @@ local function createInput(layoutFrame)
         end
     end)
     input:SetScript("OnEnterPressed", function(self)
-        local text = self:GetText():match("^%s*(.-)%s*$")
+        local text = self:GetText()
+        local draft = activeInput == self and battleNetDraft
+        local battleNet = draft and (text:sub(1, #draft.prefix) == draft.prefix or text == draft.prefix:sub(1, -2))
+        if battleNet then text = text:sub(#draft.prefix + 1) end
+        text = text:match("^%s*(.-)%s*$")
         if text == "" then
             closeInput(self)
-        elseif text:sub(1, 1) == "/" then
+        elseif not battleNet and text:sub(1, 1) == "/" then
             if routeCommand(self, text) then return end
             local ok, submitted = pcall(submitSlashCommand, text)
             if ok and submitted then
@@ -260,9 +322,17 @@ local function createInput(layoutFrame)
             else
                 showError("StackChat: Could not run the command. Try the stock chat box.")
             end
+        elseif draft and not battleNet then
+            showError("StackChat: Keep the Battle.net address in the draft or enter a new whisper command.")
         else
             local channel = targets[self].channel
             local ok, result, sendError = pcall(function()
+                if battleNet then
+                    if resolveBattleNetAccount(draft.name) ~= draft.accountID then
+                        return false, "StackChat: This Battle.net contact is not available to whisper."
+                    end
+                    return addon.SendBattleNetWhisper(draft.accountID, text)
+                end
                 if channel.sendMessage then return channel.sendMessage(text) end
                 if not channel.getTarget then return sendChatMessage(text, channel.sendType) end
                 local target = channel.getTarget()
@@ -302,7 +372,7 @@ function addon.CreateChatInput(layoutFrame, channel, shared, isHidden, isAvailab
         if not isAvailable() then
             closeInput(activeInput)
         elseif activeInput ~= destination.getInput() then
-            openInput(destination, activeInput:GetText(), activeInput:GetCursorPosition())
+            openInput(destination, activeInput:GetText(), activeInput:GetCursorPosition(), battleNetDraft)
         end
     end
     local function unregister()
@@ -331,29 +401,50 @@ function addon.RegisterChatInputBindings(options, whispers, fallbackChats)
     if whispers then commandRoutes["/r"] = { getDestination = whispers.reply, prefix = "" } end
     if ChatFrameUtil then
         wrapLinkInsertion(ChatFrameUtil, "InsertLink")
-        local sendTellWithMessage = ChatFrameUtil.SendTellWithMessage
         local whisper = commandRoutes["/w"]
-        if (whisper or whispers) and type(sendTellWithMessage) == "function" then
+        local function openTell(name, message, accountID)
+            local destination, text, draft
+            if whispers then
+                destination, text = whispers.tell(name, accountID), message
+            elseif whisper then
+                destination = whisper.destination
+                local prefix = (SLASH_WHISPER1 or "/w") .. " " .. name .. " "
+                text = prefix .. message
+                -- Show the address without asking the slash parser to guess an account from a name.
+                if accountID then draft = { name = name, prefix = prefix, accountID = accountID } end
+            end
+            if not (destination and destination.isAvailable()) then return false end
+            openInput(destination, text, #text, draft)
+            return true
+        end
+        local sendTellWithMessage = ChatFrameUtil.SendTellWithMessage
+        if type(sendTellWithMessage) == "function" then
             -- Group Finder and other player menus call SendTell, which delegates here.
-            -- Bypass stock edit-box activation while the stock chat is hidden.
             ChatFrameUtil.SendTellWithMessage = function(name, message, chatFrame, ...)
-                if options.hideStockChat and not (issecretvalue and (issecretvalue(name) or issecretvalue(message)))
-                    and type(name) == "string" and name ~= "" and type(message) == "string" then
-                    local destination, draft
-                    if whispers then
-                        destination, draft = whispers.tell(name), message
-                    else
-                        destination = whisper.destination
-                        draft = (SLASH_WHISPER1 or "/w") .. " " .. name .. " " .. message
-                    end
-                    if destination and destination.isAvailable() then
-                        openInput(destination, draft, #draft)
-                        return
-                    end
-                end
+                if options.hideStockChat and publicString(name) and not (issecretvalue and issecretvalue(message))
+                    and type(message) == "string" and openTell(name, message) then return end
                 -- A StackChat menu owner has no stock edit box to activate.
                 if chatLinkFrames[chatFrame] then chatFrame = nil end
                 return sendTellWithMessage(name, message, chatFrame, ...)
+            end
+        end
+        local sendBNetTell = ChatFrameUtil.SendBNetTell
+        if type(sendBNetTell) == "function" then
+            -- Friends menus use a separate entry point for Battle.net accounts.
+            ChatFrameUtil.SendBNetTell = function(name, ...)
+                if options.hideStockChat and publicString(name) then
+                    local accountID = resolveBattleNetAccount(name)
+                    if accountID then
+                        local character = resolveBattleNetCharacter(accountID)
+                        if not (issecretvalue and issecretvalue(character)) then
+                            local hasCharacter = publicString(character)
+                            if openTell(hasCharacter and character or name, "", not hasCharacter and accountID or nil) then
+                                return
+                            end
+                        end
+                    end
+                end
+                return sendBNetTell(name, ...)
             end
         end
     end
