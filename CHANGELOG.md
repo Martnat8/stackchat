@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-20
+
 - Press **Tab** to cycle through available chat boxes, skipping chats hidden in **Shared**.
 - Fix an error opening **Guild** when the guild message of the day arrives before saved chat history loads.
 - Route Auction House notices to **System Messages** under **Show system messages**.
