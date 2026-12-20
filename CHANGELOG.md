@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-20
+
 - Open a StackChat whisper when you choose **Whisper** on a Battle.net friend in WoW’s Friends list, even with stock chat hidden. Prefer their current WoW character when possible; otherwise address their Battle.net account.
 - Use the mouse wheel over a docked or floating chat preview, including **Loot**, to open its full history and keep it visible while you scroll.
 
