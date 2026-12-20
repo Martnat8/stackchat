@@ -241,7 +241,7 @@ local function createInput(layoutFrame)
             local index = targets[self].index
             for step = 1, #destinations - 1 do
                 local destination = destinations[(index + step - 1) % #destinations + 1]
-                if destination.isAvailable() then
+                if destination.isAvailable() and not destination.isHidden() then
                     openInput(destination, text, self:GetCursorPosition())
                     break
                 end

@@ -489,13 +489,12 @@ local guildInput = child(guild.parent, 'EditBox'); assert(guildInput.shown)
 guildInput:fire('OnTabPressed') -- Party
 local partyInput
 for _, f in ipairs(frames) do if f.kind == 'EditBox' and f:HasFocus() then partyInput = f end end
-assert(partyInput ~= input); partyInput:fire('OnTabPressed') -- General
-assert(input.shown and input:GetText() == 'draft' and input:GetCursorPosition() == 2)
-input:fire('OnTabPressed') -- Trade, same edit box
-assert(input.shown and input:GetText() == 'draft' and input:GetCursorPosition() == 2)
-input:fire('OnEnterPressed'); assert(sent[1][2] == 'CHANNEL' and sent[1][4] == 4)
-binding:fire('OnClick', 'LeftButton'); assert(input.shown)
-input:SetText('/g'); input:fire('OnEnterPressed'); assert(guildInput.shown and not input.shown)
+assert(partyInput ~= input); partyInput:fire('OnTabPressed') -- Wrap past hidden channels to Local.
+assert(localInput:HasFocus() and not input:IsShown())
+assert(localInput:GetText() == 'draft' and localInput:GetCursorPosition() == 2)
+localInput:fire('OnEnterPressed'); assert(sent[1][2] == 'SAY')
+binding:fire('OnClick', 'LeftButton'); assert(localInput.shown)
+localInput:SetText('/g'); localInput:fire('OnEnterPressed'); assert(guildInput.shown and not localInput.shown)
 guildInput:fire('OnEscapePressed')
 localInput:Show(); localInput:SetFocus()
 localInput:SetText('/g '); localInput:fire('OnTextChanged', true)
@@ -787,8 +786,9 @@ do
     assert(placementOf(party).h == 0 and placementOf(guildChat).h == 0, 'unavailable chats must leave no gap')
     composerBinding:fire('OnClick', 'LeftButton')
     localComposer:fire('OnTabPressed')
-    assert(sharedComposer:IsVisible() and not partyInput:IsShown() and not guildInput:IsShown())
-    sharedComposer:fire('OnEscapePressed')
+    assert(localComposer:HasFocus() and not sharedComposer:IsVisible()
+        and not partyInput:IsShown() and not guildInput:IsShown(), 'Tab keeps focus when only one chat is available')
+    localComposer:fire('OnEscapePressed')
 
     inParty = true; emit('GROUP_ROSTER_UPDATE')
     tick()
@@ -1718,7 +1718,10 @@ do
     end
     local recipient
     BNSendWhisper = function(id) recipient = id end
+    contextAction(hiddenChatButton, 'Hide')
+    local sharedInput
     for _, f in ipairs(frames) do
+        if not sharedInput and f.kind == 'EditBox' then sharedInput = f end
         if f.name == 'StackChatOpenChatButton' then f:fire('OnClick', 'LeftButton'); break end
     end
     local battleInput = child(battleWindow.parent, 'EditBox')
@@ -1727,13 +1730,13 @@ do
         for _, f in ipairs(frames) do
             if f.kind == 'EditBox' and f:HasFocus() then f:fire('OnTabPressed'); break end
         end
+        assert(not sharedInput:HasFocus(), 'Tab skips hidden conversations')
     end
     assert(battleInput:HasFocus())
     battleInput:SetText('restored reply'); battleInput:fire('OnEnterPressed')
     assert(recipient == 42, 'resolve the current account ID, not the ID from the previous session')
     BNGetNumFriends, BNSendWhisper = oldBNCount, oldBNSend
 
-    contextAction(hiddenChatButton, 'Hide')
     contextAction(battleButton, 'Hide')
     advance(1)
     local histories = layouts.scrollback.whisperSettings.chats
@@ -2076,7 +2079,7 @@ do
         localComposer:Show(); localComposer:SetFocus()
     end
     focusLocal()
-    for _, input in ipairs({localComposer, guildComposer, partyComposer, sharedComposer, sharedComposer}) do
+    for _, input in ipairs({localComposer, guildComposer, partyComposer}) do
         input:fire('OnTabPressed')
     end
     assert(composer:HasFocus(), 'Whispers must participate in Tab navigation')
@@ -2249,7 +2252,12 @@ do
     partyComposer:SetText('/r'); partyComposer:fire('OnTabPressed')
     assert(sharedComposer:HasFocus() and sharedComposer:GetText() == playerReply and not composer:IsVisible(),
         '/r opens the named reply in Shared when Whispers is hidden')
-    sharedComposer:fire('OnEscapePressed')
+    sharedComposer:SetText('shared draft'); sharedComposer:SetCursorPosition(6)
+    sharedComposer:fire('OnTabPressed')
+    assert(localComposer:HasFocus() and not sharedComposer:IsShown()
+        and localComposer:GetText() == 'shared draft' and localComposer:GetCursorPosition() == 6,
+        'Tab moves a draft out of Shared to the next available chat')
+    localComposer:fire('OnEscapePressed')
     pickChat('Whispers')
     assert(whispers:IsVisible() and whisperDB.whisperChat.state == 'docked' and not sharedToast:IsVisible())
     UIErrorsFrame, BNSendWhisper, issecretvalue = oldErrors, oldBNSend, oldSecret
