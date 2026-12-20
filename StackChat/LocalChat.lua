@@ -447,7 +447,7 @@ end
 
 local function historySeparator(previous, entry)
     if not previous or previous.session == entry.session then return end
-    if previous.date == entry.date then return "---" end
+    if previous.date == entry.date or not finiteNumber(entry.date) then return "---" end
     return "--- " .. longDate(entry.date)
 end
 
@@ -1385,7 +1385,8 @@ local function createChatWindow(channel, layout, options, global, stack, shared,
         -- A disabled notice for a known destination is handled, not rerouted to System Messages.
         if not allows(chatType, feed, routine) then return true end
         local entry = { text = text, chatType = chatType, channelFilter = feed, routine = routine }
-        appendLine(entry)
+        scrollback.tag(entry)
+        appendHistory(entry)
         if notify then showNewEntry(entry) end
         return true
     end

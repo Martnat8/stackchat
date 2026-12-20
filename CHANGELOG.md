@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Fix an error opening **Guild** when the guild message of the day arrives before saved chat history loads.
 - Route Auction House notices to **System Messages** under **Show system messages**.
 - Use **Hide** and **Show** for moving chats into and out of **Shared**, and **minimize** for closing only the window while keeping its chat button. Existing layouts and notification preferences carry over.
 - Refresh the **Social** button’s online count when Battle.net friend information changes, not just on sign-in or sign-out.

@@ -1470,6 +1470,24 @@ do
         assert(#entries == 2 and entries[1].text:match('first$') and entries[2].text:match('second$'))
     end
 
+    -- A guild notice can arrive before the first view merges live lines with saved history.
+    do
+        local entries = {
+            { chatType = 'GUILD', text = 'Older', session = 'first', date = 261204 },
+            { chatType = 'GUILD', text = 'Undated', session = 'second' },
+        }
+        local chats = { ['guild-one'] = entries }
+        initialize({ scrollback = { guildSettings = { limit = 50, chats = chats } } })
+        local history, window = historyFor('CHAT_MSG_GUILD')
+        emit('GUILD_MOTD', 'Welcome back')
+        click(chatButton(window))
+        emit('CHAT_MSG_GUILD', 'Live message', 'Sender')
+        contains(history, 'Older', '---', 'Undated', '--- Dec 6 2026', 'Guild message of the day: Welcome back', 'Live message')
+        assert(history.messages[2] == '---', 'an undated session gets a plain divider')
+        advance(1)
+        assert(#chats['guild-one'] == 3 and chats['guild-one'][3].text == 'Live message', 'notices must not be saved')
+    end
+
     -- A different character in the same guild sees the guild scrollback, but not any private history.
     GetPlayerInfoByGUID = nil -- The sender need not be known to the client after reload.
     character = 'Player-B'
