@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Show only valid dates in chat history and in the whisper list.
+
 ## [0.1.1] - 2026-12-20
 
 - Open a StackChat whisper when you choose **Whisper** on a Battle.net friend in WoW’s Friends list, even with stock chat hidden. Prefer their current WoW character when possible; otherwise address their Battle.net account.

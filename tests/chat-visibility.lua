@@ -1519,6 +1519,7 @@ do
         local entries = {
             { chatType = 'GUILD', text = 'Older', session = 'first', date = 261204 },
             { chatType = 'GUILD', text = 'Undated', session = 'second' },
+            { chatType = 'GUILD', text = 'Invalid date', session = 'third', date = 260229 },
         }
         local chats = { ['guild-one'] = entries }
         initialize({ scrollback = { guildSettings = { limit = 50, chats = chats } } })
@@ -1526,10 +1527,12 @@ do
         emit('GUILD_MOTD', 'Welcome back')
         click(chatButton(window))
         emit('CHAT_MSG_GUILD', 'Live message', 'Sender')
-        contains(history, 'Older', '---', 'Undated', '--- Dec 6 2026', 'Guild message of the day: Welcome back', 'Live message')
+        contains(history, 'Older', '---', 'Undated', '---', 'Invalid date', '--- Dec 6 2026',
+            'Guild message of the day: Welcome back', 'Live message')
         assert(history.messages[2] == '---', 'an undated session gets a plain divider')
+        assert(history.messages[4] == '---', 'an invalid date gets a plain divider')
         advance(1)
-        assert(#chats['guild-one'] == 3 and chats['guild-one'][3].text == 'Live message', 'notices must not be saved')
+        assert(#chats['guild-one'] == 4 and chats['guild-one'][4].text == 'Live message', 'notices must not be saved')
     end
 
     -- A different character in the same guild sees the guild scrollback, but not any private history.

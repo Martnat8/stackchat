@@ -429,9 +429,16 @@ local function newSessionID()
     return table.concat(letters)
 end
 
+local monthLengths = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 }
 local function longDate(day)
+    -- Dates are stored as YYMMDD for the years 2000 to 2099.
+    if not finiteNumber(day) or day < 0 or day >= 1000000 or day % 1 ~= 0 then return end
     local year = 2000 + math.floor(day / 10000)
     local month, monthDay = math.floor(day / 100) % 100, day % 100
+    local lastDay = monthLengths[month]
+    if month == 2 and year % 4 == 0 then lastDay = 29 end
+    if not lastDay or monthDay < 1 or monthDay > lastDay then return end
+
     local locale = GetLocale and GetLocale() or "enUS"
     if locale == "zhCN" or locale == "zhTW" or locale == "jaJP" then
         return ("%d年%d月%d日"):format(year, month, monthDay)
@@ -446,8 +453,8 @@ end
 
 local function historySeparator(previous, entry)
     if not previous or previous.session == entry.session then return end
-    if previous.date == entry.date or not finiteNumber(entry.date) then return "---" end
-    return "--- " .. longDate(entry.date)
+    local label = previous.date ~= entry.date and longDate(entry.date)
+    return label and "--- " .. label or "---"
 end
 
 local function createScrollback(saved, global)
